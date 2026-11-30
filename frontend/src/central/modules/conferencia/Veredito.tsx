@@ -273,13 +273,14 @@ function Contestar({ devolucaoId, textoInicial, temFoto, podeAceitar, onMudou }:
   const [texto, setTexto] = useState(textoInicial);
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
+  const [semDisputa, setSemDisputa] = useState<string | null>(null);
 
   useEffect(() => {
     let ativo = true;
     api.get<Contestacao[]>(`/mediacoes/${devolucaoId}`).then((h) => ativo && setHistorico(h)).catch(() => {});
     api.get<Motivo[]>(`/mediacoes/${devolucaoId}/motivos`)
       .then((m) => ativo && setMotivos(m))
-      .catch((e) => ativo && setErro(`Não consegui buscar os motivos da plataforma: ${(e as Error).message}`));
+      .catch((e) => ativo && setSemDisputa(`Não consegui buscar os motivos da plataforma: ${(e as Error).message}`));
     return () => { ativo = false; };
   }, [devolucaoId]);
 
@@ -308,6 +309,16 @@ function Contestar({ devolucaoId, textoInicial, temFoto, podeAceitar, onMudou }:
     await api.post(`/conferencia/${devolucaoId}/chamado-manual`);
     onMudou();
   }
+
+  // Sem motivos não há disputa a abrir: em vez do formulário travado em "Carregando…", o porquê e a saída manual.
+  if (semDisputa) return (
+    <div className="contestar">
+      <p className="aviso erro" role="alert">{semDisputa}</p>
+      <div className="linha-botoes">
+        <button type="button" className="botao" onClick={guardarParaDepois}>Guardar para chamado manual</button>
+      </div>
+    </div>
+  );
 
   // Lista vazia = a plataforma não tem motivo oficial para este caso; havendo lista, escolher é obrigatório.
   const semMotivo = motivos?.length === 0;

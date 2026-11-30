@@ -14,8 +14,14 @@ def motivos_contestacao(return_sn: str, produto_perfeito: bool) -> list[dict]:
     r = client.get("/api/v2/returns/get_return_dispute_reason", {"return_sn": return_sn})
     lista = r.get("dispute_reason") or r.get("dispute_reason_list") or r.get("reason_list") or []
     if not lista:
-        # Na Shopee lista vazia nunca significa "sem motivo": a disputa sempre exige um. Mostra a resposta crua para diagnóstico.
-        raise RuntimeError(f"A Shopee não devolveu motivos de disputa para esta devolução. Resposta: {str(r)[:300]}")
+        # Na Shopee toda disputa exige motivo: lista vazia = janela de disputa fechada (visto em 30/11: ACCEPTED
+        # por prazo vencido, já entregue). O status vai na mensagem para o operador saber o porquê.
+        try:
+            status = client.get("/api/v2/returns/get_return_detail", {"return_sn": return_sn}).get("status") or "?"
+        except RuntimeError:
+            status = "?"
+        raise RuntimeError(f"A Shopee não aceita mais disputa nesta devolução (status {status}). "
+                           "Se o produto voltou com problema, guarde para chamado manual e abra no suporte da Shopee.")
     return [_motivo(m) for m in lista]
 
 
