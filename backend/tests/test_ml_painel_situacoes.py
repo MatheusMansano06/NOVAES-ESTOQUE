@@ -94,3 +94,15 @@ def test_mediacao_aberta_mesmo_se_a_mensagem_falhar(monkeypatch):
     _executar(monkeypatch, {"open_dispute"}, falha_em="send-message")
     r = acoes.executar("9", "open_dispute", "", "Produto voltou perfeito.", [])
     assert r["caminho"] == "mediacao" and "Mensagem ao mediador" in r["aviso"]
+
+
+@pytest.mark.parametrize("due, esperado", [
+    ("2026-12-01T23:41:00.000-04:00", "2026-12-02T03:41:00"),  # formato real do ML: tela quebrava com "Invalid time value"
+    ("2026-12-01T10:00:00Z", "2026-12-01T10:00:00"),
+    ("lixo", None),
+])
+def test_prazo_do_ml_vira_utc_sem_fuso(monkeypatch, due, esperado):
+    claim = _claim(["return_review_ok"], status="closed")
+    claim["players"][1]["available_actions"][0]["due_date"] = due
+    monkeypatch.setattr(acoes.client, "get", lambda *_a, **_k: claim)
+    assert acoes.situacao("1")["acoes"][0]["prazo"] == esperado

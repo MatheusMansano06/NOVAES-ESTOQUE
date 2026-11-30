@@ -1,9 +1,21 @@
 """Contestação no ML. Mesma interface da Shopee: motivos_contestacao(id, produto_perfeito) e
 contestar(id, motivo, texto, fotos, videos, produto_perfeito)."""
 
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import client
+
+
+def _utc_sem_fuso(iso: str | None) -> str | None:
+    """O ML manda prazo com fuso (-04:00); o resto do app fala UTC sem fuso. Data ilegível vira None."""
+    try:
+        d = datetime.fromisoformat(iso) if iso else None
+    except ValueError:
+        return None
+    if d and d.tzinfo:
+        d = d.astimezone(timezone.utc).replace(tzinfo=None)
+    return d.isoformat() if d else None
 
 
 def pedido_do_envio(shipment_id: str) -> str | None:
@@ -139,7 +151,7 @@ def situacao(claim_id: str) -> dict:
         b = botoes.setdefault(acao, {"acao": acao, "nome": nome, "pede": pede, "executavel": acao in ACOES,
                                      "obrigatoria": False, "prazo": None})
         b["obrigatoria"] = b["obrigatoria"] or bool(a.get("mandatory"))
-        b["prazo"] = b["prazo"] or a.get("due_date")
+        b["prazo"] = b["prazo"] or _utc_sem_fuso(a.get("due_date"))
     chave = _classificar(claim, set(botoes))
     numero, titulo, explica = SITUACOES[chave]
     return {"situacao": chave, "numero": numero, "titulo": titulo, "explica": explica,
