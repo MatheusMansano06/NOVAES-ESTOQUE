@@ -157,7 +157,7 @@ def _recuperado(linha: dict) -> float:
 
 
 def _dinheiro(ls: list[dict]) -> dict:
-    d = defaultdict(float)
+    d = defaultdict(float, recuperado=0.0)  # período vazio ainda devolve "recuperado" (senão o B.I. dava 404)
     sem_custo = 0
     for l in ls:
         frete = l["custo_plataforma"] or 0
