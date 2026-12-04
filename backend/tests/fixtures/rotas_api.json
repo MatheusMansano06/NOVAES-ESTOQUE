@@ -1135,6 +1135,13 @@
   "handler"
  ],
  [
+  "/api/central/conferencia/{id:int}/garantia",
+  [
+   "POST"
+  ],
+  "handler"
+ ],
+ [
   "/api/central/conferencia/{id:int}/evidencias",
   [
    "POST"

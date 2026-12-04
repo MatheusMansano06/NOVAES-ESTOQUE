@@ -25,6 +25,10 @@ class Conferencia(Base):
     # Prejuízo registrado na conferência: CMV perdido (None = sem custo cadastrado) + frete reverso cobrado.
     perda_produto = Column(Float)
     frete_reverso = Column(Float)
+    # Avaria (classe B) que vai para a garantia do fornecedor: o custo do produto sai do gasto com devoluções
+    # (o frete reverso continua) e soma na aba Garantia.
+    garantia = Column(Boolean, default=False, nullable=False)
+    garantia_em = Column(DateTime)
     # Chamado manual: vale contestar mas a plataforma não deixa abrir pela API; o operador abre depois.
     chamado_manual = Column(Boolean, default=False, nullable=False)
     chamado_aberto_em = Column(DateTime)

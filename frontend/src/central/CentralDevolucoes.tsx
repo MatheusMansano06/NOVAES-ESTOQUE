@@ -22,6 +22,7 @@ const TELAS = [
   { id: "bi", nome: "B.I" },
   { id: "historico", nome: "Histórico" },
   { id: "quebrados", nome: "Quebrados" },
+  { id: "garantia", nome: "Garantia" },
   { id: "full", nome: "Retorno Full" },
   { id: "operadores", nome: "Operadores" },
 ] as const;
@@ -112,6 +113,7 @@ function Central({ onVoltar }: { onVoltar: () => void }) {
         {tela === "bi" && <BiPage nav={nav} />}
         {tela === "historico" && <HistoricoPage nav={nav} />}
         {tela === "quebrados" && <QuebradosPage nav={nav} />}
+        {tela === "garantia" && <QuebradosPage nav={nav} garantia />}
         {tela === "full" && <RetornoFullPage nav={nav} />}
         {tela === "operadores" && <OperadoresPage nav={nav} />}
       </main>

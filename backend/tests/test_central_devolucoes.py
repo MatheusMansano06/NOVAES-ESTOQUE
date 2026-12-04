@@ -180,6 +180,56 @@ def test_mercadoria_quebrada_bancada_e_motivo():
     assert q["total"]["quantidade"] == 3
 
 
+def test_garantia_tira_custo_do_produto_do_gasto_e_soma_na_aba(monkeypatch):
+    """Avaria em garantia: o fornecedor cobre o produto. Sai do gasto com devoluções (o frete reverso continua),
+    sai da aba Quebrados e entra na aba Garantia. Só avaria (classe B) pode ir; reconferir como A tira da garantia."""
+    from app.central.bi import servico as bi
+    monkeypatch.setattr(bi, "custo_na_data", lambda sku, quando: 30.0)
+    base = {"etapa": "entregue", "motivo": "defeito", "plataforma": "mercado_livre", "custo_plataforma": 20.0,
+            "resultado_mediacao": None, "aberta_em": datetime(2026, 9, 20), "itens": [{"sku": "SKU-G", "quantidade": 1}]}
+    quebrada = {**base, "conferencia": {"classe": "B", "perda_produto": 30.0, "garantia": False}}
+    garantia = {**base, "conferencia": {"classe": "B", "perda_produto": 30.0, "garantia": True}}
+    assert bi.perda(garantia) == (None, 0.0)
+    assert bi._dinheiro([quebrada])["custo_total"] == 50.0
+    assert bi._dinheiro([garantia])["custo_total"] == 20.0  # só o frete reverso
+    so_quebrados = bi.quebrados_por_sku([quebrada, garantia])
+    assert len(so_quebrados) == 1 and so_quebrados[0]["quantidade"] == 1  # a da garantia não entra nos Quebrados
+    so_garantia = bi.quebrados_por_sku([quebrada, garantia], garantia=True)
+    assert len(so_garantia) == 1 and so_garantia[0]["quantidade"] == 1 and so_garantia[0]["valor"] == 30.0
+
+    devolucoes.salvar([_registro(id_externo="C30", pedido="3000030", rastreio="BR300000030BR", codigos=["BR300000030BR"])])
+    dev_id = next(d["id"] for d in cliente.get("/api/central/devolucoes").json() if d["id_externo"] == "C30")
+    url = f"/api/central/conferencia/{dev_id}"
+    assert cliente.post(f"{url}/garantia", json={"garantia": True}).status_code == 404  # sem conferência
+    cliente.post(url, json={"produto_correto": True, "completo": True, "sem_uso": True, "revendavel": True, "erro_nosso": False})
+    assert cliente.post(f"{url}/garantia", json={"garantia": True}).status_code == 422  # classe A não vai
+    cliente.post(url, json={"produto_correto": True, "completo": True, "sem_uso": False, "revendavel": False, "erro_nosso": False})
+    r = cliente.post(f"{url}/garantia", json={"garantia": True})
+    assert r.status_code == 200 and r.json()["garantia"] is True
+    assert cliente.get("/api/central/conferencia/BR300000030BR").json()[0]["conferencia"]["garantia"] is True
+    cliente.post(url, json={"produto_correto": True, "completo": True, "sem_uso": True, "revendavel": True, "erro_nosso": False})
+    assert cliente.get("/api/central/conferencia/BR300000030BR").json()[0]["conferencia"]["garantia"] is False
+
+
+def test_quebra_sem_custo_na_conferencia_passa_a_contar_quando_o_custo_e_cadastrado(monkeypatch):
+    """A conferência grava o prejuízo com o custo da hora. Sem custo naquela hora ficava 'sem custo' para sempre,
+    mesmo depois de cadastrar o custo — e a aba Quebrados (que recalcula) não batia com o card do B.I."""
+    from app.central.bi import servico as bi
+    custos = {}
+    monkeypatch.setattr(bi, "custo_na_data", lambda sku, quando: custos.get(sku))
+    linha = {"etapa": "entregue", "motivo": "defeito", "plataforma": "mercado_livre", "custo_plataforma": 10.0,
+             "resultado_mediacao": None, "aberta_em": datetime(2026, 9, 20), "itens": [{"sku": "SKU-X", "quantidade": 2}],
+             "conferencia": {"classe": "B", "perda_produto": None, "conferida_em": datetime(2026, 9, 22)}}
+    assert bi.perda(linha) == ("bancada", None)
+    custos["SKU-X"] = 15.0
+    assert bi.perda(linha) == ("bancada", 30.0)
+    assert bi._dinheiro([linha])["custo_total"] == 40.0
+    # enviado por engano que voltou estragado: conta o SKU que chegou
+    engano = {**linha, "conferencia": {**linha["conferencia"], "erro_nosso": True, "sku_recebido": "SKU-Y"}}
+    custos["SKU-Y"] = 4.0
+    assert bi.perda(engano) == ("bancada", 8.0)
+
+
 def test_401_do_ml_nao_forca_renovacao_do_token(monkeypatch):
     """O ML também responde 401 para recurso que a conta não enxerga. Renovar a cada 401 gastava o refresh_token
     de uso único (dezenas de renovações por hora em produção)."""

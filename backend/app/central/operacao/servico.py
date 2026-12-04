@@ -16,7 +16,7 @@ from .regras import ENVIOS, STATUS, envio, envio_plataforma, pendencias, resulta
 
 COLUNAS_CONF = ("classe", "lancamentos", "estoque_lancado_em", "contestar", "chamado_manual", "chamado_aberto_em",
                 "chamado_protocolo", "chamado_resultado", "chamado_valor_recuperado", "chamado_resultado_em",
-                "perda_produto", "frete_reverso", "conferida_em", "erro_nosso", "sku_recebido")
+                "perda_produto", "frete_reverso", "conferida_em", "erro_nosso", "sku_recebido", "garantia")
 
 
 def linhas(desde: datetime | None = None) -> list[dict]:
@@ -47,7 +47,8 @@ def linhas(desde: datetime | None = None) -> list[dict]:
 def _prejuizo(linha: dict) -> float | None:
     c = linha["conferencia"]
     if c:
-        return round((c["frete_reverso"] or 0) + (c["perda_produto"] or 0), 2)
+        produto = 0 if c.get("garantia") else (c["perda_produto"] or 0)  # garantia: o fornecedor cobre o produto
+        return round((c["frete_reverso"] or 0) + produto, 2)
     return linha["custo_plataforma"]
 
 

@@ -24,12 +24,13 @@ def _agora() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _cmv(linha: dict) -> float | None:
-    """Custo do que voltou pelo SKU (custo oficial do estoque). None = algum item sem custo cadastrado."""
+def _cmv(linha: dict, quando: datetime | None = None) -> float | None:
+    """Custo do que voltou pelo SKU (custo oficial do estoque) vigente em `quando` (padrão: abertura).
+    None = algum item sem custo cadastrado."""
     total = 0.0
     for i in linha["itens"]:
         try:
-            custo = custo_na_data(i.get("sku"), linha["aberta_em"]) if i.get("sku") else None
+            custo = custo_na_data(i.get("sku"), quando or linha["aberta_em"]) if i.get("sku") else None
         except RuntimeError:
             custo = None
         if custo is None:
@@ -42,23 +43,42 @@ def perda(linha: dict) -> tuple[str | None, float | None]:
     """De onde vem a mercadoria quebrada desta devolução e quanto custa. Só duas origens:
     bancada = a Novaes conferiu e não dá para vender · motivo = o motivo da devolução já diz que chegou quebrado.
     A conferência manda: se o operador conferiu, vale o que ele viu (voltou bom, classe A, não conta).
-    A revisão do ML fica de fora de propósito: ela também reprova por embalagem riscada."""
+    A revisão do ML fica de fora de propósito: ela também reprova por embalagem riscada.
+    Em garantia o fornecedor cobre o produto: não é gasto com devolução (soma na aba Garantia)."""
     conf = linha["conferencia"]
+    if conf and conf.get("garantia"):
+        return None, 0.0
     if conf:
-        return ("bancada", conf["perda_produto"]) if conf["classe"] != "A" else (None, 0.0)
+        return ("bancada", _perda_bancada(linha)) if conf["classe"] != "A" else (None, 0.0)
     if linha["motivo"] in DECLARADO_QUEBRADO and linha["etapa"] != "cancelada":
         return "motivo", _cmv(linha)
     return None, 0.0
 
 
-def quebrados_por_sku(ls: list[dict]) -> list[dict]:
+def _perda_bancada(linha: dict) -> float | None:
+    """O prejuízo gravado na conferência; sem custo na hora da conferência, tenta de novo pelo custo de hoje na
+    vigência do dia (custo cadastrado depois, em qualquer tela, passa a contar — antes ficava "sem custo" para sempre)."""
+    conf = linha["conferencia"]
+    if conf.get("perda_produto") is not None:
+        return conf["perda_produto"]
+    quando = conf.get("conferida_em") or linha["aberta_em"]
+    if conf["classe"] == "B" and conf.get("erro_nosso") and conf.get("sku_recebido"):
+        try:
+            custo = custo_na_data(conf["sku_recebido"], quando)
+        except RuntimeError:
+            return None
+        return None if custo is None else round(custo * (sum(i.get("quantidade") or 0 for i in linha["itens"]) or 1), 2)
+    return _cmv(linha, quando)
+
+
+def quebrados_por_sku(ls: list[dict], garantia: bool = False) -> list[dict]:
     """Unidades que a bancada conferiu como avariadas (classe B), por SKU e marketplace, com o prejuízo pelo custo
     vigente no dia da conferência. Produto enviado por engano que voltou estragado conta no SKU que chegou — é ele
-    que vai para a avaria (conferencia/regras.lancamentos)."""
+    que vai para a avaria (conferencia/regras.lancamentos). `garantia`: só as que foram (ou não) para a garantia."""
     skus: dict = {}
     for l in ls:
         c = l["conferencia"]
-        if not c or c["classe"] != "B":
+        if not c or c["classe"] != "B" or bool(c.get("garantia")) != garantia:
             continue
         quando = c.get("conferida_em") or l["aberta_em"]
         if c.get("erro_nosso") and c.get("sku_recebido"):
@@ -102,10 +122,10 @@ def _fotos_ml(skus: list[str], item_ids: list[str]) -> tuple[dict[str, str], dic
     return ({s: grande(t) for s, _, t in linhas if s}, {i: grande(t) for _, i, t in linhas})
 
 
-def produtos_quebrados(dias: int = 30, fatura: str | None = None) -> dict:
-    """Aba Produtos quebrados: mesmo período do B.I (abertura da devolução), com foto e custo atual editável."""
+def produtos_quebrados(dias: int = 30, fatura: str | None = None, garantia: bool = False) -> dict:
+    """Aba Produtos quebrados (ou Garantia): mesmo período do B.I (abertura da devolução), com foto e custo atual editável."""
     ini, fim, _, _ = _periodo(dias, fatura)
-    lista = quebrados_por_sku([l for l in linhas() if ini <= l["aberta_em"].date() <= fim])
+    lista = quebrados_por_sku([l for l in linhas() if ini <= l["aberta_em"].date() <= fim], garantia)
     por_sku, por_item = _fotos_ml([s["sku"] for s in lista], [s["item_id"] for s in lista if s["item_id"]])
     for s in lista:
         s["imagem"] = por_sku.get(s["sku"]) or s["imagem"] or por_item.get(s["item_id"])
@@ -292,18 +312,23 @@ def resumo(dias: int = 30, fatura: str | None = None) -> dict:
             p["total"] += 1
             p["resolvidas" if l["status"] in RESOLVIDAS else "em_aberto"] += 1
             origem, valor = perda(l)
-            p["custo"] += (l["custo_plataforma"] or 0) + (valor or 0)
+            frete = 0 if l.get("resultado_mediacao") == "ganha" else (l["custo_plataforma"] or 0)  # igual ao card
+            p["custo"] += frete + (valor or 0)
             p["recuperado"] += _recuperado(l)
+        origem, valor = perda(l)
+        chaves = {i.get("sku") or i.get("item_id") for i in l["itens"]} - {None, ""}
+        parte = ((l["custo_plataforma"] or 0) + (valor or 0)) / (len(chaves) or 1)  # devolução com 2 produtos não conta em dobro
+        vistos = set()
         for i in l["itens"]:
             chave = i.get("sku") or i.get("item_id")
-            if not chave:
+            if not chave or chave in vistos:
                 continue
+            vistos.add(chave)
             item = produtos.setdefault((l["plataforma"], chave), {"sku": i.get("sku"), "nome": i.get("nome"), "imagem": i.get("imagem"),
                                                "item_id": i.get("item_id"), "plataforma": l["plataforma"],
                                                "quantidade": 0, "prejuizo": 0.0})
             item["quantidade"] += 1
-            origem, valor = perda(l)
-            item["prejuizo"] = round(item["prejuizo"] + (l["custo_plataforma"] or 0) + (valor or 0), 2)
+            item["prejuizo"] = round(item["prejuizo"] + parte, 2)
             item["nome"] = item["nome"] or i.get("nome")
             item["imagem"] = item["imagem"] or i.get("imagem")
 

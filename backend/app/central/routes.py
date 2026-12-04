@@ -33,7 +33,8 @@ from app.central.shopee.sincronizar import sincronizar_falha_entrega
 # ponytail: create_all só cria tabela nova; coluna nova em tabela existente exige migração à mão.
 Base.metadata.create_all(engine)
 _COLUNAS_NOVAS = {"conferencias": (("chamado_resultado", "VARCHAR(20)"), ("chamado_valor_recuperado", "FLOAT"),
-                                   ("chamado_resultado_em", "TIMESTAMP"))}
+                                   ("chamado_resultado_em", "TIMESTAMP"), ("garantia", "BOOLEAN NOT NULL DEFAULT FALSE"),
+                                   ("garantia_em", "TIMESTAMP"))}
 with engine.begin() as _conn:
     for _tabela, _novas in _COLUNAS_NOVAS.items():
         _existentes = {c["name"] for c in inspect(_conn).get_columns(_tabela)}
@@ -197,6 +198,12 @@ async def conferencia_chamado_resultado(request: Request):
     valor = dados.get("valor")
     return await run_in_threadpool(conferencia.registrar_resultado_chamado, _id(request), bool(dados.get("recuperado")),
                                    None if valor in (None, "") else float(valor))
+
+
+async def conferencia_garantia(request: Request):
+    """Avaria vai (ou volta) da garantia do fornecedor: o custo do produto sai do gasto com devoluções."""
+    dados = await _corpo(request)
+    return await run_in_threadpool(conferencia.marcar_garantia, _id(request), bool(dados.get("garantia")))
 
 
 async def conferencia_evidencia(request: Request):
@@ -383,7 +390,8 @@ async def produtos_quebrados(request: Request):
     fatura = _q(request, "fatura")
     if fatura and not re.fullmatch(r"\d{4}-\d{2}-01", fatura):
         raise ValueError(f"Parâmetro fatura inválido: {fatura!r}")
-    return await run_in_threadpool(bi.produtos_quebrados, _q(request, "dias", 30, int, 1, 365), fatura)
+    return await run_in_threadpool(bi.produtos_quebrados, _q(request, "dias", 30, int, 1, 365), fatura,
+                                   _q(request, "garantia", False, bool))
 
 
 async def custo_historico(request: Request):
@@ -500,6 +508,7 @@ rotas = [
     _rota("/conferencia/{id:int}/chamado-manual", conferencia_chamado_manual, "POST"),
     _rota("/conferencia/{id:int}/chamado-manual/aberto", conferencia_chamado_aberto, "POST"),
     _rota("/conferencia/{id:int}/chamado-manual/resultado", conferencia_chamado_resultado, "POST"),
+    _rota("/conferencia/{id:int}/garantia", conferencia_garantia, "POST"),
     _rota("/conferencia/{id:int}/evidencias", conferencia_evidencia, "POST"),
     _rota("/conferencia/evidencias/{id:int}", conferencia_excluir_evidencia, "DELETE"),
     _rota("/mediacoes/{id:int}/motivos", mediacoes_motivos),

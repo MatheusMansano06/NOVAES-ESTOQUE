@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.central.devolucoes import servico as devolucoes
 from app.central.devolucoes.modelo import Devolucao
@@ -216,11 +216,13 @@ def triagens_full(dias: int = 120) -> list[dict]:
 
 def reprecificar(sku: str, desde: datetime) -> int:
     """O custo do SKU mudou valendo a partir de `desde`: refaz o prejuízo gravado das conferências feitas desde então
-    em que esse SKU é o que se perdeu (a mesma escolha de regras.perda_produto). As anteriores mantêm o custo da época."""
+    em que esse SKU é o que se perdeu (a mesma escolha de regras.perda_produto). As anteriores mantêm o custo da época,
+    menos as que ficaram sem custo: essas não tinham custo nenhum e passam a usar o primeiro cadastrado."""
     feitas = 0
     with Sessao.begin() as s:
         pares = s.execute(select(Conferencia, Devolucao).join(Devolucao, Devolucao.id == Conferencia.devolucao_id)
-                          .where(Conferencia.conferida_em >= desde, Conferencia.classe.in_(("B", "C")))).all()
+                          .where(or_(Conferencia.conferida_em >= desde, Conferencia.perda_produto.is_(None)),
+                                 Conferencia.classe.in_(("B", "C")))).all()
         for conf, d in pares:
             perdido = conf.sku_recebido if conf.classe == "B" and conf.erro_nosso else _sku_vendido(d)
             if (perdido or "").strip() != sku.strip():
@@ -290,6 +292,18 @@ def registrar_resultado_chamado(devolucao_id: int, recuperado: bool, valor: floa
         return {"chamado_resultado": conf.chamado_resultado, "chamado_valor_recuperado": conf.chamado_valor_recuperado}
 
 
+def marcar_garantia(devolucao_id: int, garantia: bool) -> dict:
+    """Avaria que vai para a garantia do fornecedor: o custo do produto deixa de ser gasto com devolução."""
+    with Sessao.begin() as s:
+        conf = s.scalar(select(Conferencia).filter_by(devolucao_id=devolucao_id))
+        if not conf:
+            raise LookupError(f"Devolução {devolucao_id} ainda não foi conferida")
+        if conf.classe != "B":
+            raise ValueError("Só produto conferido como avaria (quebrado, sem condição de venda) vai para a garantia")
+        conf.garantia, conf.garantia_em = garantia, _agora() if garantia else None
+        return {"garantia": conf.garantia, "garantia_em": conf.garantia_em}
+
+
 def registrar(devolucao_id: int, dados: dict) -> dict:
     with Sessao.begin() as s:
         d = s.get(Devolucao, devolucao_id)
@@ -307,6 +321,8 @@ def registrar(devolucao_id: int, dados: dict) -> dict:
         conf.contestar, conf.motivo = decisao["contestar"], decisao["motivo"]
         conf.chamado_manual = decisao["chamado_manual"]
         conf.perda_produto, conf.frete_reverso = decisao["perda_produto"], decisao["frete_reverso"]
+        if decisao["classe"] != "B":  # reconferiu e deixou de ser avaria: não tem mais o que mandar para a garantia
+            conf.garantia, conf.garantia_em = False, None
         conf.conferida_em = _agora()
         s.add(conf)
         for lanc in decisao["lancamentos"]:

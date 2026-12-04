@@ -56,6 +56,9 @@ export interface Conferencia {
   observacao: string | null;
   perda_produto: number | null;
   frete_reverso: number | null;
+  /** Avaria que vai para a garantia do fornecedor: o custo do produto não conta como gasto com devolução. */
+  garantia: boolean;
+  garantia_em: string | null;
   chamado_manual: boolean;
   chamado_aberto_em: string | null;
   chamado_protocolo: string | null;

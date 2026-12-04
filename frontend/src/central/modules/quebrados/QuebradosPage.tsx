@@ -23,20 +23,22 @@ const PLATAFORMAS: Plataforma[] = ["mercado_livre", "shopee"];
 const hoje = () => new Date().toLocaleDateString("sv-SE");
 const ANTES_DE_TUDO = "2000-01-01";
 
-export function QuebradosPage({ nav }: { nav: Navegacao }) {
+/** `garantia`: a mesma tela, só com as avarias que foram para a garantia do fornecedor (aba Garantia). */
+export function QuebradosPage({ nav, garantia = false }: { nav: Navegacao; garantia?: boolean }) {
   const [periodo, setPeriodo] = useState(faturaDoDia(new Date()));
   const [recarga, setRecarga] = useState(0);
   const [editando, setEditando] = useState<string | null>(null);
   const { dados: r, erro } = usarDados<Resposta>(
-    `/produtos-quebrados?${periodo.includes("-") ? `fatura=${periodo}` : `dias=${periodo}`}`, nav.versao + recarga);
+    `/produtos-quebrados?${periodo.includes("-") ? `fatura=${periodo}` : `dias=${periodo}`}${garantia ? "&garantia=1" : ""}`,
+    nav.versao + recarga);
   const t = r?.total;
 
   return (
     <div className="tela quebrados-pg">
       <header className="cabecalho">
         <div>
-          <h1>Produtos quebrados</h1>
-          <p className="sub">{r ? `Conferidos na bancada como avaria, devoluções abertas de ${diaMes(r.inicio)} a ${diaMes(r.fim)}` : "Carregando…"}</p>
+          <h1>{garantia ? "Garantia" : "Produtos quebrados"}</h1>
+          <p className="sub">{r ? `${garantia ? "Avarias enviadas para a garantia do fornecedor" : "Conferidos na bancada como avaria"}, devoluções abertas de ${diaMes(r.inicio)} a ${diaMes(r.fim)}` : "Carregando…"}</p>
         </div>
         <select className="seletor" value={periodo} onChange={(e) => setPeriodo(e.target.value)} aria-label="Período">
           {ultimasFaturas(3).map((f) => (
@@ -52,14 +54,14 @@ export function QuebradosPage({ nav }: { nav: Navegacao }) {
 
       <section className="op-cartoes" aria-label="Resumo do período">
         <article className="cartao op-cartao op-total">
-          <span className="op-rotulo">Unidades quebradas</span>
+          <span className="op-rotulo">{garantia ? "Unidades em garantia" : "Unidades quebradas"}</span>
           <strong className="op-numero">{t?.quantidade ?? "…"}</strong>
           <div className="op-plataformas">
             {PLATAFORMAS.map((p) => <span key={p}><LogoPlataforma plataforma={p} tamanho={16} /> {t?.[p].quantidade ?? 0}</span>)}
           </div>
         </article>
         <article className="cartao op-cartao">
-          <span className="op-rotulo">Prejuízo em mercadoria</span>
+          <span className="op-rotulo">{garantia ? "Custo coberto pela garantia" : "Prejuízo em mercadoria"}</span>
           <strong className="op-numero">{reais(t?.valor)}</strong>
           <div className="op-plataformas">
             {PLATAFORMAS.map((p) => <span key={p}><LogoPlataforma plataforma={p} tamanho={16} /> {reais(t?.[p].valor ?? 0)}</span>)}
@@ -75,11 +77,13 @@ export function QuebradosPage({ nav }: { nav: Navegacao }) {
       </section>
 
       <section className="cartao op-lista" aria-label="Produtos">
-        <header><h2>Por produto</h2><span className="sub">prejuízo pelo custo vigente no dia da conferência</span></header>
+        <header><h2>Por produto</h2><span className="sub">{garantia ? "valor" : "prejuízo"} pelo custo vigente no dia da conferência</span></header>
         {r && r.produtos.length === 0 ? (
           <div className="op-vazio">
-            <strong>Nenhum produto quebrado no período</strong>
-            <span className="sub">Aparece aqui o que a bancada conferir como avaria (classe B).</span>
+            <strong>{garantia ? "Nenhum produto em garantia no período" : "Nenhum produto quebrado no período"}</strong>
+            <span className="sub">{garantia
+              ? "Aparece aqui a avaria (classe B) marcada com o botão Garantia na conferência."
+              : "Aparece aqui o que a bancada conferir como avaria (classe B) e não foi para a garantia."}</span>
           </div>
         ) : (
           <div className="tabela-area">

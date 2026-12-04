@@ -20,7 +20,7 @@ export function Veredito({ tela, onAtualizar, onIrParaProvas, parte }: Props) {
   const classe = CLASSE[c.classe];
   const resultado = c.estoque_resultado ?? [];
   const temFoto = evidencias.some((e) => e.tipo === "foto");
-  const prejuizo = (c.frete_reverso ?? 0) + (c.perda_produto ?? 0);
+  const prejuizo = (c.frete_reverso ?? 0) + (c.garantia ? 0 : c.perda_produto ?? 0);
   const pendente = d.plataforma === "shopee" ? SHOPEE_PENDENTE.includes(d.status_plataforma) : !!d.aguarda_revisao;
   // Shopee (e ML sem reclamação): aceitar ou contestar como antes. ML com reclamação: painel igual ao do ML.
   const fluxoAntigo = c.chamado_manual
@@ -39,9 +39,12 @@ export function Veredito({ tela, onAtualizar, onIrParaProvas, parte }: Props) {
           <p className="prejuizo">
             Prejuízo registrado <strong>{reais(prejuizo)}</strong>
             <small>
-              Frete reverso {reais(c.frete_reverso ?? 0)}, produto {c.perda_produto == null ? "sem custo cadastrado" : reais(c.perda_produto)}
+              Frete reverso {reais(c.frete_reverso ?? 0)}, produto {c.garantia
+                ? `em garantia (${c.perda_produto == null ? "sem custo cadastrado" : reais(c.perda_produto)} cobertos pelo fornecedor)`
+                : c.perda_produto == null ? "sem custo cadastrado" : reais(c.perda_produto)}
             </small>
           </p>
+          {c.classe === "B" && <Garantia devolucaoId={d.id} ativa={c.garantia} onMudou={onAtualizar} />}
         </div>
       </div>
 
@@ -82,6 +85,37 @@ export function Veredito({ tela, onAtualizar, onIrParaProvas, parte }: Props) {
           </> : fluxoAntigo}
         </section>}
       </div>
+    </div>
+  );
+}
+
+/** Avaria que vai para a garantia do fornecedor: o custo do produto sai do gasto com devoluções e soma na aba Garantia. */
+function Garantia({ devolucaoId, ativa, onMudou }: { devolucaoId: number; ativa: boolean; onMudou: () => void }) {
+  const [enviando, setEnviando] = useState(false);
+  const [erro, setErro] = useState<string | null>(null);
+
+  async function alternar() {
+    setEnviando(true);
+    setErro(null);
+    try {
+      await api.post(`/conferencia/${devolucaoId}/garantia`, { garantia: !ativa });
+      onMudou();
+    } catch (e) {
+      setErro((e as Error).message);
+    } finally {
+      setEnviando(false);
+    }
+  }
+
+  return (
+    <div className="garantia-acao">
+      <button type="button" className={ativa ? "botao" : "botao principal"} onClick={alternar} disabled={enviando} aria-pressed={ativa}>
+        {enviando ? "Salvando…" : ativa ? "Tirar da garantia" : "Garantia"}
+      </button>
+      <small className="sub">
+        {ativa ? "Em garantia: o custo do produto não entra no gasto com devoluções." : "Vai para a garantia do fornecedor? O custo do produto sai do gasto com devoluções."}
+      </small>
+      {erro && <p className="aviso erro" role="alert">{erro}</p>}
     </div>
   );
 }
