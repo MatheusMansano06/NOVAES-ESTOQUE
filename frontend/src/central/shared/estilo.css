@@ -481,11 +481,12 @@
 .central-dev .gravacao-rec { display: inline-block; width: 10px; height: 10px; margin-right: 0.4rem; border-radius: 50%; background: #d92d20; animation: piscar 1s steps(2) infinite; }
 @keyframes piscar { 50% { opacity: 0.25; } }
 .central-dev .filmagem { grid-row: 3; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; background: #000; }
-.central-dev .filmagem-tela { position: relative; min-height: 0; display: grid; place-items: center; }
-.central-dev .filmagem-tela video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.central-dev .filmagem-tela { position: relative; min-height: 0; overflow: hidden; display: grid; place-items: center; }
+.central-dev .filmagem-tela video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .central-dev .filmagem-sem { color: #fff; text-align: center; padding: 2rem; line-height: 1.6; }
 .central-dev .filmagem-selo { position: absolute; top: 1rem; left: 1rem; padding: 0.35rem 0.75rem; border-radius: 999px; background: rgba(0, 0, 0, 0.6); color: #fff; font-weight: 600; font-variant-numeric: tabular-nums; }
-.central-dev .filmagem-barra { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.8rem 1.25rem; background: var(--fundo); border-top: 1px solid var(--linha); }
+.central-dev .filmagem-barra { position: relative; z-index: 1; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.8rem 1.25rem; background: var(--fundo); border-top: 1px solid var(--linha); }
+.central-dev .filmagem-barra .botao.principal { padding: 0.85rem 1.6rem; font-size: 1.05rem; }
 .central-dev .filmagem-barra .sub { margin: 0 auto 0 0; }
 .central-dev .provas { padding: 0.4rem 1rem 0.8rem; }
 .central-dev .provas summary { cursor: pointer; font-weight: 600; }
