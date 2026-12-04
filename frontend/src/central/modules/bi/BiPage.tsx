@@ -10,7 +10,8 @@ import { usarDados } from "../../shared/usarDados";
 
 interface Dinheiro {
   frete_reverso: number; frete_cobrado?: number; frete_em_mediacao?: number; perda_bancada?: number; perda_motivo?: number; recuperado: number;
-  custo_total: number; prejuizo_liquido: number; taxa_recuperacao: number; sem_custo: number;
+  /** custo_total = sem a garantia; custo_com_garantia = inclui o produto que vai para a garantia do fornecedor. */
+  custo_total: number; custo_com_garantia?: number; perda_garantia?: number; prejuizo_liquido: number; taxa_recuperacao: number; sem_custo: number;
 }
 interface Contagem { full: number; organica: number; sem_info: number }
 interface Celula { quantidade: number; valor: number; sem_custo: number }
@@ -38,6 +39,8 @@ interface Mes {
   fatura: string; inicio: string; fim: string; aberto: boolean; fatura_lida: boolean; fechado?: boolean; fechado_em?: string;
   frete_ml: { cobrado: number; estornado: number; liquido: number };
   frete_shopee: number; quebrado_bancada: number; quebrado_motivo: number; sem_custo: number; total: number;
+  garantia?: number; total_com_garantia?: number; // mês fechado antes da garantia não tem
+
   devolucoes: Record<Plataforma, number>;
 }
 export const NOME_MES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
@@ -59,7 +62,9 @@ const LINHAS_MES: [string, (m: Mes) => number, string?][] = [
   ["Frete reverso Shopee", (m) => m.frete_shopee],
   ["Quebrado, conferido na bancada", (m) => m.quebrado_bancada],
   ["Quebrado, estimado pelo motivo", (m) => m.quebrado_motivo],
-  ["Total do mês", (m) => m.total, "total-linha"],
+  ["Produto em garantia (volta do fornecedor)", (m) => m.garantia ?? 0],
+  ["Total com garantia", (m) => m.total_com_garantia ?? m.total, "sub-total"],
+  ["Total sem garantia", (m) => m.total, "total-linha"],
 ];
 
 // Cores validadas (scripts/validate_palette.js da skill de dataviz): categóricas por série, status para mediação.
@@ -127,7 +132,11 @@ export function BiPage({ nav }: { nav: Navegacao }) {
       {verQuebrados && <QuebradosModal periodo={periodo} onFechar={() => setVerQuebrados(false)} />}
 
       <section className="metricas">
-        <Metrica rotulo="Custo total com devoluções" valor={reais(d?.custo_total)} v={d && a && variacao(d.custo_total, a.custo_total)} />
+        <Metrica rotulo="Custo total com devoluções" valor={reais(d?.custo_com_garantia ?? d?.custo_total)}
+                 v={d && a && variacao(d.custo_com_garantia ?? d.custo_total, a.custo_com_garantia ?? a.custo_total)}
+                 nota="Inclui o produto que vai para a garantia" />
+        <Metrica rotulo="Custo sem garantia" valor={reais(d?.custo_total)} v={d && a && variacao(d.custo_total, a.custo_total)}
+                 nota={`Garantia a recuperar com o fornecedor: ${reais(d?.perda_garantia ?? 0)}`} />
         <Metrica rotulo="Recuperado em mediações" valor={reais(d?.recuperado)} v={d && a && variacao(d.recuperado, a.recuperado, true)}
                  nota="Estimado pelas mediações ganhas" />
         <Metrica rotulo="Frete reverso cobrado" valor={reais(d?.frete_cobrado)} v={d && a && variacao(d.frete_cobrado ?? 0, a.frete_cobrado ?? 0)} />
@@ -356,6 +365,7 @@ export function BiPage({ nav }: { nav: Navegacao }) {
               ["Frete em mediação (cobra se perder)", "frete_em_mediacao"],
               ["Mercadoria quebrada, conferida na bancada", "perda_bancada"],
               ["Mercadoria quebrada, pelo motivo da devolução", "perda_motivo"],
+              ["Produto em garantia (fora do custo, volta do fornecedor)", "perda_garantia"],
               ["Recuperado em mediações", "recuperado"],
               ["Prejuízo líquido", "prejuizo_liquido"],
             ] as [string, keyof Dinheiro][]).map(([rotulo, k]) => (

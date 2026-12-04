@@ -624,3 +624,4 @@
 .central-dev .chamado.aguardando { border-color: var(--azul-fundo); }
 .central-dev .armazenamento { font-size: 0.85rem; color: var(--suave); white-space: nowrap; }
 .central-dev .armazenamento strong { color: var(--tinta); }
+.central-dev .qb-componente + .qb-componente { margin-top: 1rem; border-top: 1px solid var(--linha); padding-top: 0.75rem; }

@@ -1,5 +1,6 @@
 """Custo do produto (CMV) = custo oficial por SKU do estoque (tabela custos_produto), o mesmo da margem dos anúncios.
-Mudanças têm vigência (custos_produto_historico): o prejuízo de uma quebra usa o custo do dia em que aconteceu."""
+Mudanças têm vigência (custos_produto_historico): o prejuízo de uma quebra usa o custo do dia em que aconteceu.
+Kit da Olist: custo = soma dos componentes × quantidade no kit (ver kits.py), nunca o custo cadastrado no próprio kit."""
 
 from datetime import datetime
 from functools import lru_cache
@@ -7,12 +8,32 @@ from functools import lru_cache
 from database import SessionLocal
 from app.models import CustoProduto, CustoProdutoHistorico
 
+from . import kits
+
 # Antes da primeira mudança registrada no histórico, o custo que já existia vale "desde sempre".
 DESDE_SEMPRE = datetime(2000, 1, 1)
 
 
-@lru_cache(maxsize=4000)
+def _soma_kit(comps: list[tuple[str, float]], custo) -> float | None:
+    """Componente sem custo = kit sem custo (o prejuízo existe, mas não dá para medir)."""
+    total = 0.0
+    for sku, quantidade in comps:
+        valor = custo(sku)
+        if valor is None:
+            return None
+        total += valor * quantidade
+    return round(total, 2)
+
+
 def custo_do_sku(sku: str | None) -> float | None:
+    """Custo atual; kit = soma dos componentes."""
+    if comps := kits.componentes(sku):
+        return _soma_kit(comps, _custo_simples)
+    return _custo_simples(sku)
+
+
+@lru_cache(maxsize=4000)
+def _custo_simples(sku: str | None) -> float | None:
     """Custo atual. None = sem custo cadastrado (o operador precisa ver isso, não um zero silencioso).
     Cacheado: chamado por item em loops do BI e da conferência. limpar_cache() ao gravar custo."""
     chave = (sku or "").strip()
@@ -41,11 +62,18 @@ def _historico() -> dict[str, list[tuple[datetime, float]]]:
 
 
 def custo_na_data(sku: str | None, quando: datetime | None) -> float | None:
-    """Custo vigente em `quando` (UTC). SKU que nunca mudou de custo: vale o atual."""
+    """Custo vigente em `quando` (UTC); kit = soma dos componentes na mesma data."""
+    if comps := kits.componentes(sku):
+        return _soma_kit(comps, lambda c: _na_data_simples(c, quando))
+    return _na_data_simples(sku, quando)
+
+
+def _na_data_simples(sku: str | None, quando: datetime | None) -> float | None:
+    """SKU que nunca mudou de custo: vale o atual."""
     chave = (sku or "").strip()
     linhas = _historico().get(chave)
     if not linhas or quando is None:
-        return custo_do_sku(chave)
+        return _custo_simples(chave)
     custo = linhas[0][1]
     for desde, valor in linhas:
         if desde > quando:
@@ -55,8 +83,9 @@ def custo_na_data(sku: str | None, quando: datetime | None) -> float | None:
 
 
 def limpar_cache() -> None:
-    custo_do_sku.cache_clear()
+    _custo_simples.cache_clear()
     _historico.cache_clear()
+    kits.composicoes.cache_clear()
 
 
 def historico_do_sku(sku: str) -> list[dict]:

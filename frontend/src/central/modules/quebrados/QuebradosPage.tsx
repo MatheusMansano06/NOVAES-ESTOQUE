@@ -12,6 +12,8 @@ interface Celula { quantidade: number; valor: number }
 interface Produto extends Record<Plataforma, Celula> {
   sku: string; nome: string | null; imagem: string | null; quantidade: number; valor: number; sem_custo: number;
   custo_atual: number | null;
+  /** Kit da Olist: o custo é a soma dos componentes × quantidade; cadastra-se o custo de cada componente. */
+  kit: { sku: string; quantidade: number; custo: number | null }[] | null;
 }
 interface Resposta {
   inicio: string; fim: string; produtos: Produto[];
@@ -113,7 +115,8 @@ export function QuebradosPage({ nav, garantia = false }: { nav: Navegacao; garan
                       <td className="num"><Numeros c={s} forte /></td>
                       <td className="num">
                         <div className="qb-custo">
-                          {s.custo_atual == null ? <span className="qb-falta">sem custo</span> : <strong>{reais(s.custo_atual)}</strong>}
+                          {s.custo_atual == null ? <span className="qb-falta">{s.kit ? "falta custo de componente" : "sem custo"}</span> : <strong>{reais(s.custo_atual)}</strong>}
+                          {s.kit && <span className="sub">kit: soma de {s.kit.length} componentes</span>}
                           <button type="button" className="link-botao" onClick={() => setEditando(editando === s.sku ? null : s.sku)}>
                             {editando === s.sku ? "fechar" : s.custo_atual == null ? "cadastrar" : "alterar"}
                           </button>
@@ -123,7 +126,12 @@ export function QuebradosPage({ nav, garantia = false }: { nav: Navegacao; garan
                     {editando === s.sku && (
                       <tr className="qb-edicao">
                         <td colSpan={PLATAFORMAS.length + 3}>
-                          <EditarCusto sku={s.sku} custoAtual={s.custo_atual} onSalvo={() => setRecarga((n) => n + 1)} />
+                          {s.kit ? s.kit.map((c) => (
+                            <div key={c.sku} className="qb-componente">
+                              <h3>{c.quantidade}× {c.sku} {c.custo == null ? <span className="qb-falta">sem custo</span> : <span className="sub">{reais(c.custo)}</span>}</h3>
+                              <EditarCusto sku={c.sku} custoAtual={c.custo} onSalvo={() => setRecarga((n) => n + 1)} />
+                            </div>
+                          )) : <EditarCusto sku={s.sku} custoAtual={s.custo_atual} onSalvo={() => setRecarga((n) => n + 1)} />}
                         </td>
                       </tr>
                     )}

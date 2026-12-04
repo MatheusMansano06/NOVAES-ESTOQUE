@@ -344,3 +344,28 @@ def test_voltou_perfeito_com_comprador_culpando_a_novaes_pede_chamado():
     abrir = [p["id_externo"] for p in cliente.get("/api/central/operacao/chamados-pendentes").json()["abrir"]]
     assert "A1" in abrir  # alegou diferente, voltou perfeito: vale chamado
     assert "A2" not in abrir  # arrependimento: o comprador não culpou a Novaes
+
+
+def test_kit_custa_a_soma_dos_componentes(monkeypatch):
+    """Kit da Olist vale a soma dos componentes × quantidade, mesmo com custo próprio cadastrado; componente sem
+    custo deixa o kit sem custo. O B.I recalcula o kit mesmo que a conferência tenha gravado outro valor."""
+    from datetime import datetime as dt
+    from app.central.bi import servico as bi
+    from app.central.financeiro import custos, kits
+    simples = {"KIT-A": 99.0, "COMP-1": 10.0, "COMP-2": 2.5}
+    monkeypatch.setattr(custos, "_custo_simples", lambda sku: simples.get((sku or "").strip()))
+    monkeypatch.setattr(custos, "_historico", lambda: {})
+    monkeypatch.setattr(kits, "composicoes", lambda: {"KIT-A": [("COMP-1", 1.0), ("COMP-2", 2.0)], "KIT-B": [("COMP-X", 1.0)]})
+    assert custos.custo_do_sku("KIT-A") == 15.0
+    assert custos.custo_na_data("KIT-A", dt(2026, 9, 1)) == 15.0
+    assert custos.custo_do_sku("KIT-B") is None  # componente sem custo
+    assert custos.custo_do_sku("COMP-1") == 10.0
+
+    monkeypatch.setattr(bi, "custo_na_data", custos.custo_na_data)
+    linha = {"etapa": "entregue", "motivo": "defeito", "plataforma": "mercado_livre", "custo_plataforma": 0.0,
+             "resultado_mediacao": None, "aberta_em": dt(2026, 9, 20), "itens": [{"sku": "KIT-A", "quantidade": 1}],
+             "conferencia": {"classe": "B", "perda_produto": 99.0, "conferida_em": dt(2026, 9, 22)}}
+    assert bi.perda(linha) == ("bancada", 15.0)
+    garantia = {**linha, "conferencia": {**linha["conferencia"], "garantia": True}}
+    d = bi._dinheiro([linha, garantia])
+    assert d["custo_total"] == 15.0 and d["perda_garantia"] == 15.0 and d["custo_com_garantia"] == 30.0

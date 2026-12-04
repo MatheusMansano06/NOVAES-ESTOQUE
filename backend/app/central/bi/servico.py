@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from app.central.bi import fatura_ml, fechamento, logistica, mediacao_origem
+from app.central.financeiro import kits
 from app.central.financeiro.custos import custo_do_sku, custo_na_data
 from app.central.mercado_livre import catalogo
 from app.central.operacao.servico import a_caminho_por_plataforma, linhas
@@ -57,12 +58,15 @@ def perda(linha: dict) -> tuple[str | None, float | None]:
 
 def _perda_bancada(linha: dict) -> float | None:
     """O prejuízo gravado na conferência; sem custo na hora da conferência, tenta de novo pelo custo de hoje na
-    vigência do dia (custo cadastrado depois, em qualquer tela, passa a contar — antes ficava "sem custo" para sempre)."""
+    vigência do dia (custo cadastrado depois, em qualquer tela, passa a contar — antes ficava "sem custo" para sempre).
+    Kit é sempre recalculado: o valor gravado pode ser o custo cadastrado no próprio kit, e kit vale a soma dos componentes."""
     conf = linha["conferencia"]
-    if conf.get("perda_produto") is not None:
+    engano = conf["classe"] == "B" and conf.get("erro_nosso") and conf.get("sku_recebido")
+    perdidos = [conf["sku_recebido"]] if engano else [i.get("sku") for i in linha["itens"]]
+    if conf.get("perda_produto") is not None and not any(kits.componentes(s) for s in perdidos):
         return conf["perda_produto"]
     quando = conf.get("conferida_em") or linha["aberta_em"]
-    if conf["classe"] == "B" and conf.get("erro_nosso") and conf.get("sku_recebido"):
+    if engano:
         try:
             custo = custo_na_data(conf["sku_recebido"], quando)
         except RuntimeError:
@@ -130,6 +134,7 @@ def produtos_quebrados(dias: int = 30, fatura: str | None = None, garantia: bool
     for s in lista:
         s["imagem"] = por_sku.get(s["sku"]) or s["imagem"] or por_item.get(s["item_id"])
         s["custo_atual"] = custo_do_sku(s["sku"])
+        s["kit"] = [{"sku": c, "quantidade": q, "custo": custo_do_sku(c)} for c, q in kits.componentes(s["sku"]) or []] or None
     # anúncio fora do cache local: busca no ML (mesmo caminho das fotos do B.I)
     sem_foto = [s for s in lista if s["item_id"] and not s["imagem"]]
     fotos_api = catalogo.imagens(s["item_id"] for s in sem_foto)
@@ -177,7 +182,7 @@ def _recuperado(linha: dict) -> float:
 
 
 def _dinheiro(ls: list[dict]) -> dict:
-    d = defaultdict(float, recuperado=0.0)  # período vazio ainda devolve "recuperado" (senão o B.I. dava 404)
+    d = defaultdict(float, recuperado=0.0, perda_garantia=0.0)  # período vazio ainda devolve as chaves (senão o B.I. dava 404)
     sem_custo = 0
     for l in ls:
         frete = l["custo_plataforma"] or 0
@@ -189,13 +194,22 @@ def _dinheiro(ls: list[dict]) -> dict:
             sem_custo += 1
         elif origem:
             d[f"perda_{origem}"] += valor
+        d["perda_garantia"] += _em_garantia(l)
         d["recuperado"] += _recuperado(l)
     # frete de mediação ganha não é pago: fica fora do custo (e fora do recuperado, senão desconta duas vezes)
     bruto = d["frete_reverso"] + d["perda_bancada"] + d["perda_motivo"]
     custo = bruto - d["frete_estornado"]
+    # custo_total = sem a garantia (o fornecedor devolve); custo_com_garantia = o que saiu antes de levar para a garantia
     return {**{k: round(v, 2) for k, v in d.items()}, "custo_total": round(custo, 2),
+            "custo_com_garantia": round(custo + d["perda_garantia"], 2),
             "prejuizo_liquido": round(custo - (d["recuperado"] - d["frete_estornado"]), 2),
             "taxa_recuperacao": round(100 * d["recuperado"] / bruto, 1) if bruto else 0.0, "sem_custo": sem_custo}
+
+
+def _em_garantia(linha: dict) -> float:
+    """Custo do produto que foi para a garantia: fica fora do custo, mas o B.I mostra o total com ele também."""
+    conf = linha["conferencia"]
+    return (_perda_bancada(linha) or 0.0) if conf and conf.get("garantia") else 0.0
 
 
 def quebrados(ls: list[dict]) -> dict:
@@ -378,13 +392,14 @@ def _calcular_mes(chave: str, todas: list[dict], faturas: dict) -> dict:
             sem_custo += 1
         elif origem:
             valores[f"quebrado_{origem}"] += valor
+        valores["garantia"] += _em_garantia(l)
     ml = faturas.get(chave, {"cobrado": 0.0, "estornado": 0.0, "liquido": 0.0, "por_tipo": []})
     total = ml["liquido"] + valores["frete_shopee"] + valores["quebrado_bancada"] + valores["quebrado_motivo"]
     return {
         "fatura": chave, "inicio": ini.isoformat(), "fim": fim.isoformat(), "aberto": fim >= _agora().date(),
         "frete_ml": ml, "fatura_lida": chave in faturas,
-        **{k: round(valores[k], 2) for k in ("frete_shopee", "quebrado_bancada", "quebrado_motivo")},
-        "sem_custo": sem_custo, "total": round(total, 2),
+        **{k: round(valores[k], 2) for k in ("frete_shopee", "quebrado_bancada", "quebrado_motivo", "garantia")},
+        "sem_custo": sem_custo, "total": round(total, 2), "total_com_garantia": round(total + valores["garantia"], 2),
         "devolucoes": {p: sum(1 for l in do_ciclo if l["plataforma"] == p) for p in PLATAFORMAS},
     }
 
