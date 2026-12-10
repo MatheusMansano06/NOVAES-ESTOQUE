@@ -1413,5 +1413,12 @@
    "GET"
   ],
   "anuncios_sem_promocao"
+ ],
+ [
+  "/api/agentes/compras-por-sku",
+  [
+   "GET"
+  ],
+  "compras_por_sku"
  ]
 ]
