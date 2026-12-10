@@ -223,3 +223,30 @@ def listar_anuncios_sem_promocao() -> Dict[str, Any]:
         respostas = dict(grupo.map(lambda item: _buscar_promocoes_ml(item[0], token), itens))
     anuncios, erros = anuncios_sem_promocao(itens, respostas)
     return {"gerado_em": agora, "total_ativos": len(itens), "anuncios": anuncios, "erros": erros}
+
+
+COMPRAS_POR_SKU = 5
+
+
+def compras_por_sku(db) -> Dict[str, Any]:
+    """Lista de Compra do WMS: últimas compras de cada SKU da Olist (NFs) e o que está em conferência.
+    Só as colunas usadas: o XML da nota nunca é carregado (pico de RAM de 2026-11-19)."""
+    from app.models import ItemEstoque, NotaFiscal, StatusEstoque
+
+    linhas = (db.query(ItemEstoque.olist_sku, ItemEstoque.quantidade_nf, ItemEstoque.quantidade_confirmada,
+                       ItemEstoque.preco_unitario, ItemEstoque.status, NotaFiscal.fornecedor, NotaFiscal.cnpj,
+                       NotaFiscal.numero_nf, NotaFiscal.data_emissao)
+              .join(NotaFiscal, NotaFiscal.id == ItemEstoque.nf_id)
+              .filter(ItemEstoque.olist_sku.isnot(None), ItemEstoque.olist_sku != "")
+              .order_by(NotaFiscal.data_emissao.desc(), NotaFiscal.id.desc()))
+    skus: Dict[str, Dict[str, Any]] = {}
+    for r in linhas:
+        s = skus.setdefault(r.olist_sku.strip().upper(), {"compras": [], "em_conferencia": 0.0})
+        qtd = float(r.quantidade_confirmada if r.quantidade_confirmada is not None else r.quantidade_nf or 0)
+        if r.status == StatusEstoque.QUARENTENA:
+            s["em_conferencia"] += float(r.quantidade_nf or 0)
+        if len(s["compras"]) < COMPRAS_POR_SKU:
+            s["compras"].append({"fornecedor": r.fornecedor, "cnpj": r.cnpj, "nf_numero": r.numero_nf,
+                                 "data_emissao": r.data_emissao.isoformat() if r.data_emissao else None,
+                                 "quantidade": qtd, "custo_unitario": float(r.preco_unitario or 0)})
+    return {"gerado_em": datetime.now(timezone.utc).isoformat(), "skus": skus}
