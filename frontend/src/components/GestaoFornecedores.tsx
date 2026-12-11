@@ -84,6 +84,7 @@ interface Taxas {
   shopee_fix_2: number
   shopee_fix_3: number
   shopee_fix_4: number
+  shopee_devolucao_facil: number
 }
 const TAXAS_DEFAULT: Taxas = {
   ml_comissao: 14,
@@ -94,6 +95,7 @@ const TAXAS_DEFAULT: Taxas = {
   shopee_fix_2: 16,
   shopee_fix_3: 20,
   shopee_fix_4: 26,
+  shopee_devolucao_facil: 0.49, // Devolução Fácil: R$ 0,49 por pedido, em toda venda (extrato Shopee)
 }
 function carregarTaxas(): Taxas {
   try {
@@ -103,10 +105,9 @@ function carregarTaxas(): Taxas {
   return { ...TAXAS_DEFAULT }
 }
 function taxaShopee(preco: number, t: Taxas): number {
-  if (preco <= 79.99) return preco * t.shopee_com_baixo / 100 + t.shopee_fix_1
-  if (preco <= 99.99) return preco * t.shopee_com_alto / 100 + t.shopee_fix_2
-  if (preco <= 199.99) return preco * t.shopee_com_alto / 100 + t.shopee_fix_3
-  return preco * t.shopee_com_alto / 100 + t.shopee_fix_4
+  const fixa = preco <= 79.99 ? t.shopee_fix_1 : preco <= 99.99 ? t.shopee_fix_2 : preco <= 199.99 ? t.shopee_fix_3 : t.shopee_fix_4
+  const pct = preco <= 79.99 ? t.shopee_com_baixo : t.shopee_com_alto
+  return preco * pct / 100 + fixa + t.shopee_devolucao_facil
 }
 function taxaML(preco: number, t: Taxas): number {
   const fixo = preco < 79 ? t.ml_custo_fixo : 0
