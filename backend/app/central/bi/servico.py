@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-from app.central.bi import fatura_ml, fechamento, logistica, mediacao_origem
+from app.central.bi import devolucao_facil, fatura_ml, fechamento, logistica, mediacao_origem
 from app.central.financeiro import kits
 from app.central.financeiro.custos import custo_do_sku, custo_na_data
 from app.central.mercado_livre import catalogo
@@ -398,10 +398,14 @@ def _calcular_mes(chave: str, todas: list[dict], faturas: dict) -> dict:
             valores[f"quebrado_{origem}"] += valor
         valores["garantia"] += _em_garantia(l)
     ml = faturas.get(chave, {"cobrado": 0.0, "estornado": 0.0, "liquido": 0.0, "por_tipo": []})
-    total = ml["liquido"] + valores["frete_shopee"] + valores["frete_tiktok"] + valores["quebrado_bancada"] + valores["quebrado_motivo"]
+    df = devolucao_facil.taxa(ini, fim)
+    taxa_df = (df or {}).get("taxa_total") or 0.0
+    total = (ml["liquido"] + taxa_df + valores["frete_shopee"] + valores["frete_tiktok"]
+             + valores["quebrado_bancada"] + valores["quebrado_motivo"])
     return {
         "fatura": chave, "inicio": ini.isoformat(), "fim": fim.isoformat(), "aberto": fim >= _agora().date(),
         "frete_ml": ml, "fatura_lida": chave in faturas,
+        "devolucao_facil": df, "taxa_devolucao_facil": round(taxa_df, 2),
         **{k: round(valores[k], 2) for k in ("frete_shopee", "frete_tiktok", "quebrado_bancada", "quebrado_motivo", "garantia")},
         "sem_custo": sem_custo, "total": round(total, 2), "total_com_garantia": round(total + valores["garantia"], 2),
         "devolucoes": {p: sum(1 for l in do_ciclo if l["plataforma"] == p) for p in PLATAFORMAS},
@@ -433,7 +437,7 @@ def mensal(meses: int = 3) -> dict:
         if todas is None:  # só lê a base se algum mês precisar ser calculado
             todas, faturas = linhas(), fatura_ml.por_fatura()
         mes = _calcular_mes(chave, todas, faturas)
-        pode_fechar = mes["fatura_lida"] and (hoje - fatura_ml.ciclo(chave)[1]).days > CARENCIA_FECHAMENTO_DIAS
+        pode_fechar = mes["fatura_lida"] and mes["devolucao_facil"] is not None and (hoje - fatura_ml.ciclo(chave)[1]).days > CARENCIA_FECHAMENTO_DIAS
         if pode_fechar:
             fechamento.gravar(chave, mes)
         saida.append({**mes, "fechado": pode_fechar})

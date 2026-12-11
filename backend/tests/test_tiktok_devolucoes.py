@@ -87,13 +87,16 @@ def test_recusar_bloqueada_explica_o_motivo_do_tiktok():
         acoes.contestar("R1", "reverse_reject_return_parcel_reason_5", "quebrado", [], [], False)
 
 
-def test_shopee_custo_e_o_repasse_liquido_nao_o_frete_de_ida():
-    """Formato real (produção, out/2026): no Devolução Fácil o frete de ida aparece mas é compensado; sai só R$ 0,49."""
+def test_shopee_custo_e_o_repasse_liquido_alem_da_taxa_devolucao_facil():
+    """Formato real (produção, out/2026): o frete de ida aparece mas é compensado; sai só a taxa de R$ 0,49,
+    que o B.I. soma à parte para todo pedido — aqui fica só o que passa dela."""
     from app.central.shopee.normalizar import _custo
     aceita = {"seller_return_refund": -149.99, "final_shipping_fee": -34.8, "shipping_seller_protection_fee_amount": 0.49,
               "escrow_amount": -0.49, "escrow_amount_after_adjustment": -0.49}
-    assert _custo(aceita) == 0.49
+    assert _custo(aceita) == 0.0
+    assert _custo({"reverse_shipping_fee": 15, "escrow_amount_after_adjustment": -15}) == 15.0  # antes do programa
     # venda já paga e tomada de volta depois do reembolso: vale o líquido depois do ajuste
-    assert _custo({"escrow_amount": 140.28, "total_adjustment_amount": -144.99, "escrow_amount_after_adjustment": -4.71}) == 4.71
+    assert _custo({"escrow_amount": 140.28, "total_adjustment_amount": -144.99, "escrow_amount_after_adjustment": -4.71,
+                   "shipping_seller_protection_fee_amount": 0.49}) == 4.22
     assert _custo({"escrow_amount": 94.9, "escrow_amount_after_adjustment": 94.9}) == 0.0  # devolução fechada, venda ficou
     assert _custo({}) is None

@@ -48,12 +48,15 @@ def _data(epoch: int | None) -> datetime | None:
 
 
 def _custo(renda: dict) -> float | None:
-    """O que a devolução tirou do bolso = quanto o repasse final do pedido ficou negativo (depois dos ajustes,
-    ex.: "Ajuste após reembolso aprovado", que toma de volta a venda já paga). No Devolução Fácil isso dá R$ 0,49;
-    antes do programa, a taxa de R$ 15 (reverse_shipping_fee). final_shipping_fee NÃO é custo: a Shopee compensa
-    dentro do próprio extrato (medido em produção, dez/2026: 148 de 152 repasses negativos = exatamente -0,49)."""
+    """O que a devolução tirou do bolso ALÉM da taxa do Devolução Fácil = quanto o repasse final do pedido ficou
+    negativo (depois dos ajustes, ex.: "Ajuste após reembolso aprovado") menos os R$ 0,49 do programa, que o B.I.
+    soma à parte para TODO pedido vendido (bi/devolucao_facil.py). Sobra: a taxa de R$ 15 de antes do programa
+    (reverse_shipping_fee) e ajustes. final_shipping_fee NÃO é custo: a Shopee compensa dentro do próprio extrato
+    (medido em produção, dez/2026: 148 de 152 repasses negativos = exatamente -0,49)."""
     repasse = renda.get("escrow_amount_after_adjustment", renda.get("escrow_amount")) if renda else None
-    return None if repasse is None else round(max(0.0, -repasse), 2)
+    if repasse is None:
+        return None
+    return round(max(0.0, -repasse - (renda.get("shipping_seller_protection_fee_amount") or 0)), 2)
 
 
 # Pedido cancelado por falha de entrega da transportadora: não é uma "devolução" na API da Shopee (sem return_sn),

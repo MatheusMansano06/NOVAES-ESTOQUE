@@ -38,7 +38,7 @@ interface Resumo {
 interface Mes {
   fatura: string; inicio: string; fim: string; aberto: boolean; fatura_lida: boolean; fechado?: boolean; fechado_em?: string;
   frete_ml: { cobrado: number; estornado: number; liquido: number };
-  frete_shopee: number; frete_tiktok?: number; quebrado_bancada: number; quebrado_motivo: number; sem_custo: number; total: number;
+  frete_shopee: number; frete_tiktok?: number; taxa_devolucao_facil?: number; quebrado_bancada: number; quebrado_motivo: number; sem_custo: number; total: number;
   garantia?: number; total_com_garantia?: number; // mês fechado antes da garantia não tem
 
   devolucoes: Record<Plataforma, number>;
@@ -59,7 +59,8 @@ const LINHAS_MES: [string, (m: Mes) => number, string?][] = [
   ["Frete reverso ML cobrado (fatura)", (m) => m.frete_ml.cobrado],
   ["Estornos do ML (fatura)", (m) => -m.frete_ml.estornado, "bom"],
   ["Frete reverso ML líquido", (m) => m.frete_ml.liquido, "sub-total"],
-  ["Cobrado pela Shopee (Devolução Fácil e ajustes)", (m) => m.frete_shopee],
+  ["Taxa Devolução Fácil Shopee (R$ 0,49 × pedidos)", (m) => m.taxa_devolucao_facil ?? 0],
+  ["Outras cobranças Shopee (frete reverso e ajustes)", (m) => m.frete_shopee],
   ["Tarifa e frete retidos TikTok", (m) => m.frete_tiktok ?? 0],
   ["Quebrado, conferido na bancada", (m) => m.quebrado_bancada],
   ["Quebrado, estimado pelo motivo", (m) => m.quebrado_motivo],
