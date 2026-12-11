@@ -1,19 +1,18 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   AnimatePresence,
   animate,
   motion,
+  stagger,
   useAnimate,
   useAnimationFrame,
-  useIsPresent,
   useMotionValue,
-  usePresence,
   useReducedMotion,
+  useSpring,
   useTransform,
-  type HTMLMotionProps,
+  type MotionStyle,
   type MotionValue,
   type Transition,
-  type Variants,
 } from 'motion/react'
 import './HubNVS.css'
 
@@ -27,21 +26,28 @@ type Props = {
   onAbrir: (destino: DestinoHub) => void
 }
 
+// repouso → abrindo (carta desdobra e vira folha) → aberto → fechando (reverso) → repouso
+type Fase = 'repouso' | 'abrindo' | 'aberto' | 'fechando'
+
 // ── Curvas ────────────────────────────────────────────────────────────────
 const FADE: Transition = { duration: 0.2, ease: 'easeOut' }
-const MOLA_TELA: Transition = { type: 'spring', stiffness: 210, damping: 30 } // sem overshoot
-const MOLA_CARTAO: Transition = { type: 'spring', stiffness: 420, damping: 26 } // ζ≈0,63: quique leve
-const SAI: [number, number, number, number] = [0.55, 0, 0.8, 0.2] // acelera pra fora
-const CHEGA: [number, number, number, number] = [0.16, 1, 0.3, 1] // freia ao voltar
-const CHEIO = 'inset(0px 0px 0px 0px round 0px)'
-const RAIO_CARTAO = 36
+const MOLA_ABRE_ABA: Transition = { type: 'spring', stiffness: 150, damping: 18, restDelta: 0.5 } // passa um tiquinho do plano: papel
+const MOLA_DOBRA_ABA: Transition = { type: 'spring', stiffness: 170, damping: 26, restDelta: 0.5 } // sem overshoot: não atravessa o meio
+const MOLA_FOLHA: Transition = { type: 'spring', stiffness: 260, damping: 32, restDelta: 0.5 }
+const SAI: [number, number, number, number] = [0.55, 0, 0.8, 0.2]
+const CHEGA: [number, number, number, number] = [0.16, 1, 0.3, 1]
+const TINTA: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
-// ── Órbitas ───────────────────────────────────────────────────────────────
+// ── Órbitas 3D: anéis no plano horizontal, vistos de cima (elevação) e girados na tela (rolagem) ──
 const ORBITAS = [
-  { escala: 1, achatamento: 0.3, giro: -12, periodo: 40 },
-  { escala: 0.74, achatamento: 0.44, giro: 16, periodo: 46 },
+  { escala: 1, elevacao: 17, rolagem: -12, periodo: 40 },
+  { escala: 0.74, elevacao: 27, rolagem: 16, periodo: 46 },
 ]
-const ESPALHA = 1.8 // na explosão o raio vai a 1 + ESPALHA
+type Orbita = (typeof ORBITAS)[number]
+const FOCO = 2000 // distância da câmera (px): perspectiva
+const RAD = Math.PI / 180
+const AMOSTRAS = 120
+const ESPALHA = 1.8 // na abertura o raio vai a 1 + ESPALHA
 const VEL_EXPLOSAO = 40
 const raioBase = (largura: number) => Math.min(560, Math.max(190, largura * 0.36))
 
@@ -58,53 +64,152 @@ const FERRAMENTAS: { destino: DestinoHub; titulo: string; icone: ReactNode }[] =
   { destino: 'full-operacoes', titulo: 'Separação FULL', icone: <IconeSeparacao /> },
 ]
 
+const LOGO = '/assets/nvs-tech-logo.png' // recortado e com fundo transparente (gerado do .jpeg)
+const espera = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const inerte = (sim: boolean) => (sim ? { inert: '' } : {})
+
 export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props) {
   const reduzir = !!useReducedMotion()
-  const hubRef = useRef<HTMLDivElement>(null)
-  const pinRef = useRef<HTMLInputElement>(null)
-  const [logo, animarLogo] = useAnimate<HTMLButtonElement>()
+  const [escopo, animar] = useAnimate<HTMLDivElement>()
   const [campo, tremer] = useAnimate<HTMLDivElement>()
-  const [aberto, setAberto] = useState(false)
-  const [voltou, setVoltou] = useState(false) // já abriu e fechou: órbita volta "de fora"
-  const [origem, setOrigem] = useState(CHEIO) // recorte do cartão do logo (início/fim da inundação)
+  const logoRef = useRef<HTMLButtonElement>(null)
+  const pinRef = useRef<HTMLInputElement>(null)
+  const [fase, setFase] = useState<Fase>('repouso')
+  const [orbitaFora, setOrbitaFora] = useState(false)
   const [pin, setPin] = useState('')
-  const abrindo = useRef(false)
-  const cartao = useRef({ w: 0, h: 0 })
 
-  const empilhado = useLargura() < 720
+  // Carta dobrada em três: aba de cima dobrada por cima (-180°), aba de baixo por baixo (180°).
+  const giroCima = useMotionValue(-180)
+  const giroBaixo = useMotionValue(180)
+  const ergue = useMotionValue(0) // 0 → 1 durante o desdobrar (sobe e assenta)
+  const inclina = useInclinacao(!reduzir)
 
   const abrir = async () => {
     if (!autenticado) return pinRef.current?.focus()
-    if (abrindo.current || !logo.current) return
-    abrindo.current = true
-    const botao = logo.current
-    if (!reduzir) await animarLogo(botao, { scale: 0.94 }, { duration: 0.12, ease: [0.4, 0, 0.2, 1] })
-    const r = botao.getBoundingClientRect()
-    cartao.current = { w: botao.offsetWidth, h: botao.offsetHeight }
-    setOrigem(recorte(hubRef.current!, r.width, r.height, (RAIO_CARTAO * r.width) / botao.offsetWidth))
-    setAberto(true)
+    if (fase !== 'repouso' || !logoRef.current) return
+    if (!reduzir) await animate(logoRef.current, { scale: 0.96 }, { duration: 0.1, ease: [0.4, 0, 0.2, 1] })
+    setFase('abrindo')
   }
-
-  const fechar = useCallback(() => {
-    if (hubRef.current) setOrigem(recorte(hubRef.current, cartao.current.w, cartao.current.h, RAIO_CARTAO))
-    abrindo.current = false
-    setVoltou(true)
-    setAberto(false)
-  }, [])
+  const fechar = () => setFase((f) => (f === 'aberto' ? 'fechando' : f))
 
   useEffect(() => {
-    if (!aberto) return
-    const tecla = (e: KeyboardEvent) => e.key === 'Escape' && fechar()
+    if (fase !== 'abrindo' && fase !== 'fechando') return
+    // Fase mudou (ou desmontou) no meio: a sequência antiga para no próximo passo.
+    let cancelada = false
+    const vivo = () => !cancelada
+    const hub = escopo.current
+    const folha = hub.querySelector<HTMLElement>('.hub-folha')!
+    const carta = hub.querySelector<HTMLElement>('.hub-carta')!
+
+    const abrirSimples = () =>
+      Promise.all([
+        animar('.hub-palco', { opacity: 0 }, FADE),
+        animar('.hub-folha, .hub-cartao, .hub-voltar', { opacity: 1 }, FADE),
+      ])
+    const fecharSimples = () =>
+      Promise.all([animar('.hub-aberto', { opacity: 0 }, FADE), animar('.hub-palco', { opacity: 1 }, FADE)])
+
+    const abrirCarta = async () => {
+      setOrbitaFora(true)
+      // O cartão de vidro vira a carta dobrada (o logo fica no mesmo lugar, no verso da aba).
+      await Promise.all([
+        animar('.hub-centro', { opacity: 0, scale: 0.985 }, { duration: 0.2, ease: 'easeOut' }),
+        animar(carta, { opacity: 1 }, { duration: 0.14 }),
+      ])
+      if (!vivo()) return
+      const cima = animate(giroCima, 0, MOLA_ABRE_ABA)
+      animate(ergue, 1, { duration: 0.75, ease: 'easeInOut' })
+      await espera(130)
+      if (!vivo()) return
+      const baixo = animate(giroBaixo, 0, MOLA_ABRE_ABA)
+      await Promise.all([cima.finished, baixo.finished])
+      if (!vivo()) return
+      // Plana: troca pela folha única (igual, sem vincos) e ela cresce até cobrir a tela.
+      animar(folha, { opacity: 1 }, { duration: 0 })
+      animar(carta, { opacity: 0 }, { duration: 0 })
+      const cresce = animar(folha, { width: hub.clientWidth, height: hub.clientHeight, borderRadius: 0 }, MOLA_FOLHA)
+      await espera(200)
+      if (!vivo()) return
+      // Os cartões aparecem como tinta impressa na folha.
+      const imprime = animar(
+        '.hub-cartao',
+        { opacity: [0, 1], filter: ['blur(6px)', 'blur(0px)'], y: [8, 0], scale: [0.985, 1] },
+        { delay: stagger(0.08), duration: 0.5, ease: TINTA },
+      )
+      animar('.hub-voltar', { opacity: [0, 1], x: [-8, 0] }, { duration: 0.3, ease: CHEGA })
+      await Promise.all([cresce, imprime])
+      if (!vivo()) return
+      folha.style.width = '100%'
+      folha.style.height = '100%'
+    }
+
+    const fecharCarta = async () => {
+      animar('.hub-voltar', { opacity: 0 }, { duration: 0.15 })
+      await animar(
+        '.hub-cartao',
+        { opacity: 0, filter: 'blur(4px)', y: 4 },
+        { delay: stagger(0.04, { from: 'last' }), duration: 0.2, ease: [0.4, 0, 1, 1] },
+      )
+      if (!vivo()) return
+      await animar(folha, { width: folha.offsetWidth, height: folha.offsetHeight }, { duration: 0 })
+      await animar(folha, { width: carta.offsetWidth, height: carta.offsetHeight * 3, borderRadius: 4 }, MOLA_FOLHA)
+      if (!vivo()) return
+      animar(carta, { opacity: 1 }, { duration: 0 })
+      animar(folha, { opacity: 0 }, { duration: 0 })
+      const baixo = animate(giroBaixo, 180, MOLA_DOBRA_ABA)
+      animate(ergue, 0, { duration: 0.7, ease: 'easeInOut' })
+      await espera(130)
+      if (!vivo()) return
+      const cima = animate(giroCima, -180, MOLA_DOBRA_ABA)
+      await Promise.all([baixo.finished, cima.finished])
+      if (!vivo()) return
+      setOrbitaFora(false)
+      await Promise.all([
+        animar(carta, { opacity: 0 }, { duration: 0.22 }),
+        animar('.hub-centro', { opacity: 1, scale: 1 }, { duration: 0.35, ease: CHEGA }),
+      ])
+    }
+
+    const indo = fase === 'abrindo'
+    const rodar = reduzir ? (indo ? abrirSimples : fecharSimples) : indo ? abrirCarta : fecharCarta
+    rodar().then(() => vivo() && setFase(indo ? 'aberto' : 'repouso'))
+    return () => {
+      cancelada = true
+    }
+  }, [fase, reduzir, escopo, animar, giroCima, giroBaixo, ergue])
+
+  // Sessão caiu com o Hub aberto: volta direto pra órbita (com o PIN).
+  useEffect(() => {
+    if (autenticado) return
+    giroCima.jump(-180)
+    giroBaixo.jump(180)
+    ergue.jump(0)
+    setOrbitaFora(false)
+    setFase('repouso')
+  }, [autenticado, giroCima, giroBaixo, ergue])
+
+  useEffect(() => {
+    if (fase !== 'aberto') return
+    const tecla = (e: KeyboardEvent) => e.key === 'Escape' && setFase('fechando')
     window.addEventListener('keydown', tecla)
     return () => window.removeEventListener('keydown', tecla)
-  }, [aberto, fechar])
+  }, [fase])
+
+  // Foco: abriu → primeiro cartão; fechou → logo.
+  const faseAnterior = useRef(fase)
+  useEffect(() => {
+    const antes = faseAnterior.current
+    faseAnterior.current = fase
+    if (fase === 'aberto') escopo.current?.querySelector<HTMLButtonElement>('.hub-cartao')?.focus()
+    if (fase === 'repouso' && antes === 'fechando') logoRef.current?.focus()
+  }, [fase, escopo])
 
   // Entrou com o PIN: o campo some, o foco vai pro logo (não cai no <body>).
   const eraAutenticado = useRef(autenticado)
   useEffect(() => {
-    if (autenticado && !eraAutenticado.current) logo.current?.focus()
+    if (autenticado && !eraAutenticado.current) logoRef.current?.focus()
     eraAutenticado.current = autenticado
-  }, [autenticado, logo])
+  }, [autenticado])
 
   useEffect(() => {
     if (!erro) return
@@ -118,216 +223,228 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
     if (pin && !entrando) onEntrar(pin)
   }
 
-  const v = variantes(reduzir)
+  const voltando = fase === 'fechando'
 
   return (
-    <div className="hub" ref={hubRef}>
-      {/* Tira o fundo branco do JPEG do logo: alfa = 2·(2,96 − R − G − B). */}
+    <div className="hub" ref={escopo}>
       <svg className="hub-defs" aria-hidden="true">
-        <filter id="hub-sem-fundo" x="0" y="0" width="1" height="1" colorInterpolationFilters="sRGB">
-          <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -2 -2 -2 0 5.92" />
+        <filter id="hub-desfoque">
+          <feGaussianBlur stdDeviation="0.7" />
         </filter>
       </svg>
-      <AnimatePresence initial={false} custom={origem}>
-        {!aberto ? (
-          <Tela
-            key="palco"
-            className="hub-palco"
-            initial={reduzir ? { opacity: 0 } : undefined}
-            animate={reduzir ? { opacity: 1 } : undefined}
-            exit={reduzir ? { opacity: 0 } : undefined}
-            transition={FADE}
-          >
-            <Orbitas chegando={voltou} parado={reduzir} />
 
-            <motion.div className="hub-centro" variants={v.centro} initial="fora" animate="repouso" exit="fora">
-              <motion.div
-                className="hub-respira"
-                animate={reduzir ? undefined : { scale: [1, 1.02, 1] }}
-                transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
-              >
-                <button
-                  ref={logo}
-                  type="button"
-                  className="hub-logo"
-                  aria-label="Abrir NVS"
-                  aria-disabled={!autenticado}
-                  autoFocus={voltou && autenticado}
-                  onClick={abrir}
-                >
-                  <img src="/assets/nvs-tech-logo.jpeg" alt="" draggable={false} />
-                </button>
-              </motion.div>
-            </motion.div>
+      {fase !== 'aberto' && (
+        <motion.div
+          className="hub-palco"
+          initial={voltando && reduzir ? { opacity: 0 } : false}
+          {...inerte(fase !== 'repouso')}
+        >
+          <Orbitas fora={orbitaFora} parado={reduzir} inclina={inclina} />
 
-            <AnimatePresence initial={false}>
-              {!autenticado && (
-                <motion.form
-                  key="pin"
-                  className="hub-pin"
-                  onSubmit={entrar}
-                  initial={{ opacity: 0, y: reduzir ? 0 : 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: reduzir ? 0 : 8 }}
-                  transition={FADE}
-                >
-                  <div ref={campo} className="hub-pin-campo">
-                    <input
-                      ref={pinRef}
-                      type="password"
-                      inputMode="numeric"
-                      autoComplete="off"
-                      autoFocus
-                      placeholder="PIN"
-                      aria-label="PIN de acesso"
-                      aria-invalid={!!erro}
-                      aria-describedby="hub-pin-erro"
-                      aria-busy={entrando}
-                      readOnly={entrando}
-                      value={pin}
-                      onChange={(e) => setPin(e.target.value)}
-                    />
-                    {entrando && <span className="hub-pin-girando" aria-hidden="true" />}
-                  </div>
-                  <p id="hub-pin-erro" className="hub-pin-erro" role="alert">
-                    {erro}
-                  </p>
-                </motion.form>
-              )}
-            </AnimatePresence>
-          </Tela>
-        ) : (
-          <Tela key="aberto" className="hub-aberto" initial="fechado" animate="aberto" exit="fechado">
+          <motion.div className="hub-centro" initial={voltando && !reduzir ? { opacity: 0, scale: 0.985 } : false}>
             <motion.div
-              className="hub-inundacao"
-              variants={v.inundacao}
-              custom={origem}
-              initial="inicio"
-              animate="aberto"
-              exit="fechado"
+              className="hub-sombra-logo"
+              aria-hidden="true"
+              animate={reduzir ? undefined : { scale: [1, 0.9, 1], opacity: [1, 0.7, 1] }}
+              transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
             />
+            <motion.div
+              className="hub-respira"
+              style={{ rotateX: inclina.x, rotateY: inclina.y, transformPerspective: 1100 }}
+              animate={reduzir ? undefined : { scale: [1, 1.02, 1], y: [0, -4, 0] }}
+              transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }}
+            >
+              <button
+                ref={logoRef}
+                type="button"
+                className="hub-logo"
+                aria-label="Abrir NVS"
+                aria-disabled={!autenticado}
+                onClick={abrir}
+              >
+                <img src={LOGO} alt="" draggable={false} />
+              </button>
+            </motion.div>
+          </motion.div>
 
-            <motion.button type="button" className="hub-voltar" variants={v.voltar} onClick={fechar} aria-label="Voltar ao NVS">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M14.5 5.5 8 12l6.5 6.5" />
-              </svg>
-              <span>NVS</span>
-            </motion.button>
+          <AnimatePresence initial={false}>
+            {!autenticado && (
+              <motion.form
+                key="pin"
+                className="hub-pin"
+                onSubmit={entrar}
+                initial={{ opacity: 0, y: reduzir ? 0 : 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: reduzir ? 0 : 8 }}
+                transition={FADE}
+              >
+                <div ref={campo} className="hub-pin-campo">
+                  <input
+                    ref={pinRef}
+                    type="password"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    autoFocus
+                    placeholder="PIN"
+                    aria-label="PIN de acesso"
+                    aria-invalid={!!erro}
+                    aria-describedby="hub-pin-erro"
+                    aria-busy={entrando}
+                    readOnly={entrando}
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value)}
+                  />
+                  {entrando && <span className="hub-pin-girando" aria-hidden="true" />}
+                </div>
+                <p id="hub-pin-erro" className="hub-pin-erro" role="alert">
+                  {erro}
+                </p>
+              </motion.form>
+            )}
+          </AnimatePresence>
+        </motion.div>
+      )}
 
-            <motion.nav className="hub-cartoes" aria-label="Ferramentas" variants={v.cartoes}>
-              {FERRAMENTAS.map((f, i) => (
-                <motion.button
-                  key={f.destino}
-                  type="button"
-                  className="hub-cartao"
-                  variants={v.cartao(i, empilhado)}
-                  whileHover={reduzir ? undefined : { y: -6 }}
-                  whileTap={reduzir ? undefined : { scale: 0.97 }}
-                  autoFocus={i === 0}
-                  onClick={() => onAbrir(f.destino)}
-                >
-                  <span className="hub-cartao-icone">{f.icone}</span>
-                  <span className="hub-cartao-titulo">{f.titulo}</span>
-                  <span className="hub-cartao-seta" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">
-                      <path d="M9.5 6.5 15 12l-5.5 5.5" />
-                    </svg>
-                  </span>
-                </motion.button>
-              ))}
-            </motion.nav>
-          </Tela>
-        )}
-      </AnimatePresence>
+      {fase !== 'repouso' && (
+        <div className={`hub-aberto${reduzir ? ' hub-aberto--simples' : ''}`} {...inerte(fase !== 'aberto')}>
+          {!reduzir && <Carta giroCima={giroCima} giroBaixo={giroBaixo} ergue={ergue} />}
+          <div className="hub-folha hub-papel" />
+
+          <button type="button" className="hub-voltar" onClick={fechar} aria-label="Voltar ao NVS">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14.5 5.5 8 12l6.5 6.5" />
+            </svg>
+            <span>NVS</span>
+          </button>
+
+          <nav className="hub-cartoes" aria-label="Ferramentas">
+            {FERRAMENTAS.map((f) => (
+              <button key={f.destino} type="button" className="hub-cartao" onClick={() => onAbrir(f.destino)}>
+                <span className="hub-cartao-icone">{f.icone}</span>
+                <span className="hub-cartao-titulo">{f.titulo}</span>
+                <span className="hub-cartao-seta" aria-hidden="true">
+                  <svg viewBox="0 0 24 24">
+                    <path d="M9.5 6.5 15 12l-5.5 5.5" />
+                  </svg>
+                </span>
+              </button>
+            ))}
+          </nav>
+        </div>
+      )}
     </div>
   )
 }
 
-// Tela do AnimatePresence: enquanto sai, fica inerte (sem clique nem foco).
-function Tela(props: HTMLMotionProps<'div'>) {
-  const presente = useIsPresent()
-  const saindo = presente ? {} : { inert: '', style: { ...props.style, pointerEvents: 'none' as const } }
-  return <motion.div {...props} {...saindo} />
+// ── Carta de papel: três painéis, as abas giram em 3D nas dobras ─────────
+function Carta({ giroCima, giroBaixo, ergue }: { giroCima: MotionValue<number>; giroBaixo: MotionValue<number>; ergue: MotionValue<number> }) {
+  // Dobrada, a aba de cima fica por cima da de baixo (z) — sem z-fighting.
+  const zCima = useTransform(giroCima, [-180, 0], [2, 0])
+  const zBaixo = useTransform(giroBaixo, [180, 0], [1, 0])
+  // Luz: a face interna escurece enquanto está inclinada; os vincos somem quando a folha planifica.
+  const sombraCima = useTransform(giroCima, [-180, -90, -40, 0], [0, 0.55, 0.3, 0])
+  const sombraBaixo = useTransform(giroBaixo, [180, 90, 40, 0], [0, 0.55, 0.3, 0])
+  const sombraVerso = useTransform(giroCima, [-180, -90], [0, 0.35])
+  const vincoCima = useTransform(giroCima, [-180, 0], [1, 0])
+  const vincoBaixo = useTransform(giroBaixo, [180, 0], [1, 0])
+  // Sombra projetada: cobre o que está aberto, cresce enquanto a folha sobe.
+  const topo = useTransform(giroCima, (g) => `${-100 * Math.max(0, Math.cos(g * RAD))}%`)
+  const base = useTransform(giroBaixo, (g) => `${-100 * Math.max(0, Math.cos(g * RAD))}%`)
+  const forca = useTransform(ergue, [0, 0.5, 1], [0.55, 1, 0.85])
+  const desce = useTransform(ergue, [0, 0.5, 1], [2, 14, 6])
+  const sobe = useTransform(ergue, [0, 0.5, 1], [1, 1.03, 1])
+
+  return (
+    <div className="hub-carta" aria-hidden="true">
+      <motion.div className="hub-carta-sombra" style={{ top: topo, bottom: base, opacity: forca, y: desce }} />
+      <motion.div className="hub-folha3d" style={{ scale: sobe }}>
+        <div className="hub-face hub-face--meio hub-papel">
+          <motion.span className="hub-vinco hub-vinco--cima" style={{ opacity: vincoCima }} />
+          <motion.span className="hub-vinco hub-vinco--baixo" style={{ opacity: vincoBaixo }} />
+        </div>
+        <motion.div className="hub-aba hub-aba--baixo" style={{ rotateX: giroBaixo, z: zBaixo }}>
+          <div className="hub-face hub-face--frente hub-papel">
+            <motion.span className="hub-sombreado" style={{ opacity: sombraBaixo }} />
+          </div>
+          <div className="hub-face hub-face--verso hub-papel" />
+        </motion.div>
+        <motion.div className="hub-aba hub-aba--cima" style={{ rotateX: giroCima, z: zCima }}>
+          <div className="hub-face hub-face--frente hub-papel">
+            <motion.span className="hub-sombreado" style={{ opacity: sombraCima }} />
+          </div>
+          <div className="hub-face hub-face--verso hub-papel">
+            <img src={LOGO} alt="" draggable={false} />
+            <motion.span className="hub-sombreado hub-sombreado--verso" style={{ opacity: sombraVerso }} />
+          </div>
+        </motion.div>
+      </motion.div>
+    </div>
+  )
 }
 
-function variantes(reduzir: boolean) {
-  if (reduzir) {
-    const fade: Variants = { fora: { opacity: 0 }, repouso: { opacity: 1 }, fechado: { opacity: 0 }, aberto: { opacity: 1 } }
-    return {
-      centro: fade,
-      inundacao: { inicio: { opacity: 0 }, aberto: { opacity: 1, transition: FADE }, fechado: { opacity: 0, transition: FADE } } as Variants,
-      voltar: { fechado: { opacity: 0, transition: FADE }, aberto: { opacity: 1, transition: FADE } } as Variants,
-      cartoes: {} as Variants,
-      cartao: (): Variants => ({ fechado: { opacity: 0, transition: FADE }, aberto: { opacity: 1, transition: FADE } }),
-    }
-  }
-  return {
-    centro: {
-      fora: { opacity: 0, scale: 1.14, transition: { duration: 0.3, ease: [0.4, 0, 1, 1] } },
-      repouso: { opacity: 1, scale: 1, transition: { ...MOLA_TELA, delay: 0.12, opacity: { duration: 0.3, delay: 0.12 } } },
-    } as Variants,
-    // O branco nasce exatamente no cartão do logo e cresce até cobrir a tela (e volta pra ele).
-    inundacao: {
-      inicio: (o: string) => ({ clipPath: o, opacity: 1 }),
-      aberto: { clipPath: CHEIO, opacity: 1, transition: MOLA_TELA },
-      fechado: (o: string) => ({
-        clipPath: o,
-        opacity: 0,
-        transition: { clipPath: MOLA_TELA, opacity: { delay: 0.32, duration: 0.25 } },
-      }),
-    } as Variants,
-    voltar: {
-      fechado: { opacity: 0, x: -8, transition: { duration: 0.15 } },
-      aberto: { opacity: 1, x: 0, transition: { delay: 0.32, duration: 0.3, ease: CHEGA } },
-    } as Variants,
-    cartoes: {
-      aberto: { transition: { staggerChildren: 0.08, delayChildren: 0.14 } },
-      fechado: { transition: { staggerChildren: 0.05, staggerDirection: -1 } },
-    } as Variants,
-    // Cada cartão sai do centro da tela: desloca na direção do meio (na horizontal ou, empilhado, na vertical).
-    cartao: (i: number, empilhado: boolean): Variants => {
-      const rumo = `${(1 - i) * (empilhado ? 110 : 108)}%`
-      return {
-        fechado: {
-          opacity: 0,
-          scale: 0.5,
-          x: empilhado ? '0%' : rumo,
-          y: empilhado ? rumo : '0%',
-          transition: { duration: 0.22, ease: [0.4, 0, 1, 1] },
-        },
-        aberto: { opacity: 1, scale: 1, x: '0%', y: '0%', transition: { ...MOLA_CARTAO, opacity: { duration: 0.2 } } },
-      }
-    },
-  }
-}
+// ── Parallax do mouse: a cena inclina poucos graus, com mola. Só com mouse de verdade. ──
+type Inclinacao = { x: MotionValue<number>; y: MotionValue<number> }
 
-// Recorte (clip-path) do tamanho do cartão, centrado no hub.
-function recorte(hub: HTMLElement, w: number, h: number, raio: number) {
-  const t = (hub.clientHeight - h) / 2
-  const l = (hub.clientWidth - w) / 2
-  return `inset(${t}px ${l}px ${t}px ${l}px round ${raio}px)`
-}
-
-function useLargura() {
-  const [largura, setLargura] = useState(() => window.innerWidth)
+function useInclinacao(ativo: boolean): Inclinacao {
+  const x = useSpring(0, { stiffness: 60, damping: 18 })
+  const y = useSpring(0, { stiffness: 60, damping: 18 })
   useEffect(() => {
-    const medir = () => setLargura(window.innerWidth)
-    window.addEventListener('resize', medir)
-    return () => window.removeEventListener('resize', medir)
-  }, [])
-  return largura
+    x.set(0)
+    y.set(0)
+    if (!ativo || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
+    const mover = (e: PointerEvent) => {
+      y.set((e.clientX / window.innerWidth - 0.5) * 8)
+      x.set(-(e.clientY / window.innerHeight - 0.5) * 6)
+    }
+    window.addEventListener('pointermove', mover)
+    return () => window.removeEventListener('pointermove', mover)
+  }, [ativo, x, y])
+  return { x, y }
 }
 
-// Selos de ML/Shopee/TikTok correndo nas elipses. Decorativo: aria-hidden e sem clique.
-// `abre` (0→1) espalha tudo pra fora com fade; `vel` multiplica a velocidade angular.
-function Orbitas({ chegando, parado }: { chegando: boolean; parado: boolean }) {
-  const [presente, liberar] = usePresence()
-  const explodido = chegando && !parado
-  const vel = useMotionValue(explodido ? VEL_EXPLOSAO : 1)
+// Ponto do anel em 3D → tela. prof: -1 (atrás) … 1 (na frente).
+function projetar(o: Orbita, a: number, largura: number, abre: number, ix: number, iy: number) {
+  const r = raioBase(largura) * o.escala * (1 + abre * ESPALHA)
+  const b = o.elevacao * RAD
+  const g = o.rolagem * RAD
+  const zc = r * Math.sin(a)
+  let x = r * Math.cos(a)
+  let y = zc * Math.sin(b)
+  let z = zc * Math.cos(b)
+  ;[x, y] = [x * Math.cos(g) - y * Math.sin(g), x * Math.sin(g) + y * Math.cos(g)]
+  ;[x, z] = [x * Math.cos(iy * RAD) + z * Math.sin(iy * RAD), -x * Math.sin(iy * RAD) + z * Math.cos(iy * RAD)]
+  ;[y, z] = [y * Math.cos(ix * RAD) - z * Math.sin(ix * RAD), y * Math.sin(ix * RAD) + z * Math.cos(ix * RAD)]
+  const s = Math.min(2, FOCO / (FOCO - z))
+  return { x: x * s, y: y * s, s, prof: Math.max(-1, Math.min(1, z / (r * Math.cos(b)))) }
+}
+
+// Anel em 4 faixas de profundidade (0 = fundo … 3 = frente): 0–1 ficam atrás do logo, 2–3 na frente.
+function tracar(o: Orbita, largura: number, abre: number, ix: number, iy: number) {
+  const faixas = ['', '', '', '']
+  let anterior = -1
+  let p0 = projetar(o, 0, largura, abre, ix, iy)
+  for (let i = 1; i <= AMOSTRAS; i++) {
+    const p1 = projetar(o, (i / AMOSTRAS) * 2 * Math.PI, largura, abre, ix, iy)
+    const prof = (p0.prof + p1.prof) / 2
+    const f = prof < -0.45 ? 0 : prof < 0 ? 1 : prof < 0.45 ? 2 : 3
+    if (f !== anterior) faixas[f] += `M${p0.x.toFixed(1)} ${p0.y.toFixed(1)}`
+    faixas[f] += `L${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`
+    anterior = f
+    p0 = p1
+  }
+  return faixas
+}
+
+type Cena = { largura: MotionValue<number>; abre: MotionValue<number>; inclina: Inclinacao }
+
+// Selos e anéis decorativos: aria-hidden, sem clique, sem foco.
+// `fora` espalha tudo pra longe com fade e acelera o giro (abertura); ao voltar, freia de volta.
+function Orbitas({ fora, parado, inclina }: { fora: boolean; parado: boolean; inclina: Inclinacao }) {
+  const longe = fora && !parado
+  const vel = useMotionValue(longe ? VEL_EXPLOSAO : 1)
+  const abre = useMotionValue(longe ? 1 : 0)
   const giro = useMotionValue(0) // segundos de órbita percorridos (já multiplicados por vel)
-  const abre = useMotionValue(explodido ? 1 : 0)
   const largura = useMotionValue(window.innerWidth)
-  const escala = useTransform(abre, [0, 1], [1, 1 + ESPALHA])
   const opacidade = useTransform(abre, [0, 1], [1, 0])
 
   useEffect(() => {
@@ -337,89 +454,81 @@ function Orbitas({ chegando, parado }: { chegando: boolean; parado: boolean }) {
   }, [largura])
 
   useEffect(() => {
-    if (parado) {
-      if (!presente) liberar?.()
-      return
-    }
-    const ida = presente
-      ? [animate(vel, 1, { duration: 1.1, ease: CHEGA }), animate(abre, 0, { duration: 0.7, ease: CHEGA })]
-      : [animate(vel, VEL_EXPLOSAO, { duration: 0.55, ease: SAI }), animate(abre, 1, { duration: 0.55, ease: SAI })]
-    let vivo = true
-    if (!presente) Promise.all(ida.map((a) => a.finished)).then(() => vivo && liberar?.())
-    return () => {
-      vivo = false
-      ida.forEach((a) => a.stop())
-    }
-  }, [presente, parado, vel, abre, liberar])
+    if (parado) return
+    const ida = fora
+      ? [animate(vel, VEL_EXPLOSAO, { duration: 0.55, ease: SAI }), animate(abre, 1, { duration: 0.55, ease: SAI })]
+      : [animate(vel, 1, { duration: 1.1, ease: CHEGA }), animate(abre, 0, { duration: 0.8, ease: CHEGA })]
+    return () => ida.forEach((a) => a.stop())
+  }, [fora, parado, vel, abre])
 
+  const cena: Cena = { largura, abre, inclina }
   return (
-    <div className="hub-orbitas" aria-hidden="true">
+    <>
       {!parado && <Motor giro={giro} vel={vel} />}
-      <motion.svg className="hub-elipses" style={{ scale: escala, opacity: opacidade }}>
-        <defs>
-          <linearGradient id="hub-traco" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="#1D1D1F" stopOpacity="0.05" />
-            <stop offset="1" stopColor="#1D1D1F" stopOpacity="0.17" />
-          </linearGradient>
-        </defs>
+      <motion.svg className="hub-linhas hub-linhas--atras" aria-hidden="true" style={{ opacity: opacidade }}>
         {ORBITAS.map((o, i) => (
-          <Elipse key={i} orbita={o} largura={largura} />
+          <Trilho key={i} orbita={o} faixas={[0, 1]} cena={cena} />
         ))}
       </motion.svg>
       {SELOS.map((s) => (
-        <Selo key={s.id} orbita={ORBITAS[s.orbita]} fase={s.fase} largura={largura} giro={giro} abre={abre}>
+        <Selo key={s.id} orbita={ORBITAS[s.orbita]} fase={s.fase} giro={giro} cena={cena}>
           <span className={`hub-app hub-app--${s.id}`}>
             <img src={s.logo} alt="" draggable={false} />
           </span>
         </Selo>
       ))}
-    </div>
+      <motion.svg className="hub-linhas hub-linhas--frente" aria-hidden="true" style={{ opacity: opacidade }}>
+        {ORBITAS.map((o, i) => (
+          <Trilho key={i} orbita={o} faixas={[2, 3]} cena={cena} />
+        ))}
+      </motion.svg>
+    </>
   )
 }
 
-type Orbita = (typeof ORBITAS)[number]
-
-function Elipse({ orbita, largura }: { orbita: Orbita; largura: MotionValue<number> }) {
-  const rx = useTransform(() => raioBase(largura.get()) * orbita.escala)
-  const ry = useTransform(() => raioBase(largura.get()) * orbita.escala * orbita.achatamento)
-  return <motion.ellipse cx="50%" cy="50%" rx={rx} ry={ry} style={{ rotate: orbita.giro }} stroke="url(#hub-traco)" />
-}
-
-// Único laço por quadro; só existe com a órbita em movimento (reduced motion = órbita parada, sem laço).
+// Único laço por quadro; só existe com a órbita em movimento (reduced motion = parada, sem laço).
 function Motor({ giro, vel }: { giro: MotionValue<number>; vel: MotionValue<number> }) {
   useAnimationFrame((_, delta) => giro.set(giro.get() + (delta / 1000) * vel.get()))
   return null
 }
 
-function Selo(p: {
-  orbita: Orbita
-  fase: number
-  largura: MotionValue<number>
-  giro: MotionValue<number>
-  abre: MotionValue<number>
-  children: ReactNode
-}) {
-  const { orbita, largura, giro, abre } = p
+function Trilho({ orbita, faixas, cena }: { orbita: Orbita; faixas: [number, number]; cena: Cena }) {
+  const { largura, abre, inclina } = cena
+  const caminhos = useTransform(() => tracar(orbita, largura.get(), abre.get(), inclina.x.get(), inclina.y.get()))
+  const d0 = useTransform(caminhos, (c) => c[faixas[0]])
+  const d1 = useTransform(caminhos, (c) => c[faixas[1]])
+  return (
+    <>
+      <motion.path d={d0} className={`hub-trilho hub-trilho--${faixas[0]}`} />
+      <motion.path d={d1} className={`hub-trilho hub-trilho--${faixas[1]}`} />
+    </>
+  )
+}
 
-  // Ponto na elipse inclinada; seno < 0 = metade de cima = atrás do logo (menor, desfocado, abaixo do cartão).
-  const ponto = () => {
-    const a = p.fase + (giro.get() * 2 * Math.PI) / orbita.periodo
-    const k = 1 + abre.get() * ESPALHA
-    const rx = raioBase(largura.get()) * orbita.escala * k
-    const px = rx * Math.cos(a)
-    const py = rx * orbita.achatamento * Math.sin(a)
-    const g = (orbita.giro * Math.PI) / 180
-    return { x: px * Math.cos(g) - py * Math.sin(g), y: px * Math.sin(g) + py * Math.cos(g), sen: Math.sin(a) }
-  }
-  const x = useTransform(() => ponto().x)
-  const y = useTransform(() => ponto().y)
-  const scale = useTransform(() => (0.8 + 0.2 * ponto().sen) * (1 + abre.get() * 0.6))
-  const opacity = useTransform(() => (0.42 + 0.08 * ponto().sen) * (1 - abre.get()))
-  const filter = useTransform(() => `blur(${Math.max(0, -ponto().sen) * 3}px)`)
-  const zIndex = useTransform(() => (ponto().sen < 0 ? 1 : 3))
+function Selo(p: { orbita: Orbita; fase: number; giro: MotionValue<number>; cena: Cena; children: ReactNode }) {
+  const { orbita, giro } = p
+  const { largura, abre, inclina } = p.cena
+  const ponto = useTransform(() =>
+    projetar(
+      orbita,
+      p.fase + (giro.get() * 2 * Math.PI) / orbita.periodo,
+      largura.get(),
+      abre.get(),
+      inclina.x.get(),
+      inclina.y.get(),
+    ),
+  )
+  // Atrás: menor (perspectiva), desfocado, mais apagado, sombra fraca. Na frente: maior, brilho especular.
+  const x = useTransform(ponto, (v) => v.x)
+  const y = useTransform(ponto, (v) => v.y)
+  const scale = useTransform(() => ponto.get().s * (1 + abre.get() * 0.5))
+  const opacity = useTransform(() => (0.5 + 0.5 * ((ponto.get().prof + 1) / 2)) * (1 - abre.get())) // nítido na frente
+  const filter = useTransform(ponto, (v) => `blur(${(Math.max(0, -v.prof) * 2.2).toFixed(2)}px)`)
+  const zIndex = useTransform(ponto, (v) => (v.prof < 0 ? 1 : 3))
+  const frente = useTransform(ponto, (v) => Math.max(0, v.prof))
 
   return (
-    <motion.div className="hub-selo" style={{ x, y, scale, opacity, filter, zIndex }}>
+    <motion.div className="hub-selo" style={{ x, y, scale, opacity, filter, zIndex, '--frente': frente } as MotionStyle}>
       {p.children}
     </motion.div>
   )
