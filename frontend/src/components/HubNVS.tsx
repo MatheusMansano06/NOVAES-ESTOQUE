@@ -5,10 +5,12 @@ import {
   motion,
   useAnimate,
   useAnimationFrame,
+  useIsPresent,
   useMotionValue,
   usePresence,
   useReducedMotion,
   useTransform,
+  type HTMLMotionProps,
   type MotionValue,
   type Transition,
   type Variants,
@@ -43,10 +45,11 @@ const ESPALHA = 1.8 // na explosão o raio vai a 1 + ESPALHA
 const VEL_EXPLOSAO = 40
 const raioBase = (largura: number) => Math.min(560, Math.max(190, largura * 0.36))
 
-const SELOS: { id: string; orbita: number; fase: number; marca: ReactNode }[] = [
-  { id: 'ml', orbita: 0, fase: 0.5, marca: <MarcaML /> },
-  { id: 'tiktok', orbita: 0, fase: 0.5 + Math.PI, marca: <MarcaTikTok /> },
-  { id: 'shopee', orbita: 1, fase: 2.4, marca: <MarcaShopee /> },
+// Logos oficiais (public/assets/marcas), cada um num ícone de app.
+const SELOS = [
+  { id: 'ml', orbita: 0, fase: 0.5, logo: '/assets/marcas/mercado-livre-emblema.svg' },
+  { id: 'tiktok', orbita: 0, fase: 0.5 + Math.PI, logo: '/assets/marcas/tiktok.svg' },
+  { id: 'shopee', orbita: 1, fase: 2.4, logo: '/assets/marcas/shopee-sacola.svg' },
 ]
 
 const FERRAMENTAS: { destino: DestinoHub; titulo: string; icone: ReactNode }[] = [
@@ -127,7 +130,7 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
       </svg>
       <AnimatePresence initial={false} custom={origem}>
         {!aberto ? (
-          <motion.div
+          <Tela
             key="palco"
             className="hub-palco"
             initial={reduzir ? { opacity: 0 } : undefined}
@@ -173,7 +176,7 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
                       ref={pinRef}
                       type="password"
                       inputMode="numeric"
-                      autoComplete="current-password"
+                      autoComplete="off"
                       autoFocus
                       placeholder="PIN"
                       aria-label="PIN de acesso"
@@ -192,9 +195,9 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
                 </motion.form>
               )}
             </AnimatePresence>
-          </motion.div>
+          </Tela>
         ) : (
-          <motion.div key="aberto" className="hub-aberto" initial="fechado" animate="aberto" exit="fechado">
+          <Tela key="aberto" className="hub-aberto" initial="fechado" animate="aberto" exit="fechado">
             <motion.div
               className="hub-inundacao"
               variants={v.inundacao}
@@ -233,11 +236,18 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
                 </motion.button>
               ))}
             </motion.nav>
-          </motion.div>
+          </Tela>
         )}
       </AnimatePresence>
     </div>
   )
+}
+
+// Tela do AnimatePresence: enquanto sai, fica inerte (sem clique nem foco).
+function Tela(props: HTMLMotionProps<'div'>) {
+  const presente = useIsPresent()
+  const saindo = presente ? {} : { inert: '', style: { ...props.style, pointerEvents: 'none' as const } }
+  return <motion.div {...props} {...saindo} />
 }
 
 function variantes(reduzir: boolean) {
@@ -314,6 +324,7 @@ function Orbitas({ chegando, parado }: { chegando: boolean; parado: boolean }) {
   const [presente, liberar] = usePresence()
   const explodido = chegando && !parado
   const vel = useMotionValue(explodido ? VEL_EXPLOSAO : 1)
+  const giro = useMotionValue(0) // segundos de órbita percorridos (já multiplicados por vel)
   const abre = useMotionValue(explodido ? 1 : 0)
   const largura = useMotionValue(window.innerWidth)
   const escala = useTransform(abre, [0, 1], [1, 1 + ESPALHA])
@@ -343,6 +354,7 @@ function Orbitas({ chegando, parado }: { chegando: boolean; parado: boolean }) {
 
   return (
     <div className="hub-orbitas" aria-hidden="true">
+      {!parado && <Motor giro={giro} vel={vel} />}
       <motion.svg className="hub-elipses" style={{ scale: escala, opacity: opacidade }}>
         <defs>
           <linearGradient id="hub-traco" x1="0" y1="0" x2="0" y2="1">
@@ -355,8 +367,10 @@ function Orbitas({ chegando, parado }: { chegando: boolean; parado: boolean }) {
         ))}
       </motion.svg>
       {SELOS.map((s) => (
-        <Selo key={s.id} orbita={ORBITAS[s.orbita]} fase={s.fase} largura={largura} vel={vel} abre={abre} parado={parado}>
-          {s.marca}
+        <Selo key={s.id} orbita={ORBITAS[s.orbita]} fase={s.fase} largura={largura} giro={giro} abre={abre}>
+          <span className={`hub-app hub-app--${s.id}`}>
+            <img src={s.logo} alt="" draggable={false} />
+          </span>
         </Selo>
       ))}
     </div>
@@ -371,25 +385,25 @@ function Elipse({ orbita, largura }: { orbita: Orbita; largura: MotionValue<numb
   return <motion.ellipse cx="50%" cy="50%" rx={rx} ry={ry} style={{ rotate: orbita.giro }} stroke="url(#hub-traco)" />
 }
 
+// Único laço por quadro; só existe com a órbita em movimento (reduced motion = órbita parada, sem laço).
+function Motor({ giro, vel }: { giro: MotionValue<number>; vel: MotionValue<number> }) {
+  useAnimationFrame((_, delta) => giro.set(giro.get() + (delta / 1000) * vel.get()))
+  return null
+}
+
 function Selo(p: {
   orbita: Orbita
   fase: number
   largura: MotionValue<number>
-  vel: MotionValue<number>
+  giro: MotionValue<number>
   abre: MotionValue<number>
-  parado: boolean
   children: ReactNode
 }) {
-  const { orbita, largura, vel, abre } = p
-  const angulo = useMotionValue(p.fase)
-
-  useAnimationFrame((_, delta) => {
-    if (!p.parado) angulo.set(angulo.get() + (delta / 1000) * ((2 * Math.PI) / orbita.periodo) * vel.get())
-  })
+  const { orbita, largura, giro, abre } = p
 
   // Ponto na elipse inclinada; seno < 0 = metade de cima = atrás do logo (menor, desfocado, abaixo do cartão).
   const ponto = () => {
-    const a = angulo.get()
+    const a = p.fase + (giro.get() * 2 * Math.PI) / orbita.periodo
     const k = 1 + abre.get() * ESPALHA
     const rx = raioBase(largura.get()) * orbita.escala * k
     const px = rx * Math.cos(a)
@@ -408,53 +422,6 @@ function Selo(p: {
     <motion.div className="hub-selo" style={{ x, y, scale, opacity, filter, zIndex }}>
       {p.children}
     </motion.div>
-  )
-}
-
-// ── Marcas (decorativas) ──────────────────────────────────────────────────
-function MarcaML() {
-  return (
-    <svg viewBox="0 0 44 44">
-      <circle cx="22" cy="22" r="22" fill="#FFE600" />
-      <ellipse cx="22" cy="22" rx="14.5" ry="10" fill="#fff" stroke="#2D3277" strokeWidth="1.8" />
-      <g fill="none" stroke="#2D3277" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M12.5 23.5l4-3.6 3.2 1.4 2.8-1.6 3 1.4 3.2-1.2 3.8 3.6" strokeWidth="1.7" />
-        <path d="M18.6 23.2l2 2M21.2 22.6l2.2 2.2M23.9 22.4l1.9 1.9" strokeWidth="1.4" />
-      </g>
-    </svg>
-  )
-}
-
-function MarcaShopee() {
-  return (
-    <svg viewBox="0 0 44 44">
-      <circle cx="22" cy="22" r="22" fill="#EE4D2D" />
-      <path d="M17.5 15.5a4.5 4.5 0 0 1 9 0" fill="none" stroke="#fff" strokeWidth="1.9" strokeLinecap="round" />
-      <path d="M12.8 15.5h18.4l-1.2 15.3a2.2 2.2 0 0 1-2.2 2H16.2a2.2 2.2 0 0 1-2.2-2z" fill="#fff" />
-      <path
-        d="M25.2 20.2c-.8-.8-1.9-1.2-3.1-1.2-1.7 0-2.9.9-2.9 2.2 0 3 6.2 1.6 6.2 5 0 1.4-1.3 2.5-3.3 2.5-1.4 0-2.7-.5-3.6-1.5"
-        fill="none"
-        stroke="#EE4D2D"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
-  )
-}
-
-const NOTA =
-  'M24.5 11h3.6c.3 2.6 2 4.4 4.6 4.7v3.6c-1.7 0-3.3-.5-4.6-1.4v7.3c0 3.8-3.1 6.8-6.8 6.8s-6.8-3-6.8-6.8 3.1-6.8 6.8-6.8c.4 0 .8 0 1.2.1v3.7c-.4-.1-.8-.2-1.2-.2-1.8 0-3.2 1.4-3.2 3.2s1.4 3.2 3.2 3.2 3.2-1.4 3.2-3.2V11z'
-
-function MarcaTikTok() {
-  return (
-    <svg viewBox="0 0 44 44">
-      <circle cx="22" cy="22" r="22" fill="#111" />
-      <g transform="translate(-1.6 .5)">
-        <path d={NOTA} fill="#25F4EE" transform="translate(-1 -1)" />
-        <path d={NOTA} fill="#FE2C55" transform="translate(1 1)" />
-        <path d={NOTA} fill="#fff" />
-      </g>
-    </svg>
   )
 }
 
