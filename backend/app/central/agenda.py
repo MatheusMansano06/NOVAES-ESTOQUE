@@ -8,7 +8,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from app.central import progresso
-from app.central.bi import fatura_ml, logistica, mediacao_origem
+from app.central.bi import fatura_ml, fechamento, logistica, mediacao_origem
 from app.central.conferencia import servico as conferencia_servico
 from app.central.mercado_livre.sincronizar import sincronizar as sincronizar_ml
 from app.central.olist import servico as olist_servico
@@ -87,11 +87,13 @@ def _ml():
 
 
 def _shopee_reprocessar():
-    """Uma vez só (marca em disco): aplica a regra nova de disputa da Shopee às devoluções já salvas."""
-    if _marca("shopee_disputas_v1").exists():
+    """Uma vez só (marca em disco): aplica a regra nova da Shopee às devoluções já salvas.
+    v2 = custo pelo repasse líquido; os meses já fechados do B.I. caem e o B.I. regrava com o valor certo."""
+    if _marca("shopee_custo_repasse_v2").exists():
         return None
     resultado = reprocessar_shopee()
-    _marca("shopee_disputas_v1").write_text("ok", encoding="utf-8")
+    fechamento.apagar_todos()
+    _marca("shopee_custo_repasse_v2").write_text("ok", encoding="utf-8")
     return resultado
 
 

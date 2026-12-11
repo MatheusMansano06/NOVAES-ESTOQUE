@@ -47,15 +47,13 @@ def _data(epoch: int | None) -> datetime | None:
     return datetime.fromtimestamp(epoch, timezone.utc) if epoch else None
 
 
-def _custo(renda: dict, responsavel: str) -> float | None:
-    """Taxa fixa de devolução (reverse_shipping_fee) + frete de envio, este só quando a culpa é do vendedor:
-    final_shipping_fee negativo existe em toda venda (parte do frete que a loja paga) e não é custo da devolução."""
-    if not renda:
-        return None
-    taxa = renda.get("reverse_shipping_fee") or 0
-    # ponytail: em caso do vendedor o frete cobrado inclui a parte normal da loja; separar exige o frete da venda original.
-    frete = max(0, -(renda.get("final_shipping_fee") or 0)) if responsavel == "vendedor" or taxa else 0
-    return round(taxa + frete, 2)
+def _custo(renda: dict) -> float | None:
+    """O que a devolução tirou do bolso = quanto o repasse final do pedido ficou negativo (depois dos ajustes,
+    ex.: "Ajuste após reembolso aprovado", que toma de volta a venda já paga). No Devolução Fácil isso dá R$ 0,49;
+    antes do programa, a taxa de R$ 15 (reverse_shipping_fee). final_shipping_fee NÃO é custo: a Shopee compensa
+    dentro do próprio extrato (medido em produção, dez/2026: 148 de 152 repasses negativos = exatamente -0,49)."""
+    repasse = renda.get("escrow_amount_after_adjustment", renda.get("escrow_amount")) if renda else None
+    return None if repasse is None else round(max(0.0, -repasse), 2)
 
 
 # Pedido cancelado por falha de entrega da transportadora: não é uma "devolução" na API da Shopee (sem return_sn),
@@ -112,7 +110,7 @@ def normalizar(dev: dict, financeiro: dict | None) -> dict:
     motivo_efetivo = reavaliado if reavaliado and reavaliado != "NONE" else dev["reason"]
     motivo, responsavel = MOTIVO.get(motivo_efetivo, ("outro", "a_definir"))
     renda = (financeiro or {}).get("order_income") or {}
-    custo = _custo(renda, responsavel)
+    custo = _custo(renda)
     if renda.get("reverse_shipping_fee"):
         responsavel = "vendedor"  # a Shopee aplicou a taxa de devolução: ela responsabilizou a loja
     return {
