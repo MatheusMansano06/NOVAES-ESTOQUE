@@ -41,6 +41,7 @@ app_teste = Starlette(routes=[
     Route("/api/e/{embale_id}/i/{item_id}/baixa", inbound.baixa_item_individual, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/balancear", inbound.balancear_item_embale, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/baixar-kit", inbound.baixar_kit_componentes_embale, methods=["POST"]),
+    Route("/api/e/{embale_id}/i/{item_id}/balancear-kit", inbound.balancear_kit_componentes_embale, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/vincular", inbound.vincular_item_embale, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/desfazer", inbound.desfazer_item_embale, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/saldo", inbound.saldo_item_embale, methods=["GET"]),
@@ -550,7 +551,7 @@ def _disputa(monkeypatch, modulo, nome):
     def reservar(*a, **k):
         antes.wait()
         ganhou = original(*a, **k)
-        disputas.append(ganhou)
+        disputas.append(bool(ganhou))
         depois.wait()
         return ganhou
 
@@ -586,6 +587,99 @@ def test_nf_resolver_incerto_simultaneo_aplica_uma_vez(fake, nf_reserva, monkeyp
                                        headers=OPERADOR).status_code) == [200, 409]
     assert sorted(disputas) == [False, True]
     assert (_item(nf_reserva.emb).quantidade_baixada or 0) == 0
+
+
+def test_nf_resolucao_que_quebra_no_meio_fica_resolvivel(fake, nf_reserva, monkeypatch):
+    """Fix round 1: a resolução quebrou depois de reservar (banco travado, processo...): o grupo não
+    pode ficar preso; o próximo clique resolve."""
+    _respostas(fake, lambda pid, tipo: ESTOQUE_INCERTO)
+    cliente.post("/api/nf/atualizar", json={"item_id": nf_reserva.nf, "quantidade": 10}, headers=OPERADOR)
+    original = rota_olist._confirmar_envio_nf
+
+    def quebra(*a, **k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(rota_olist, "_confirmar_envio_nf", quebra)
+    corpo = {"item_id": nf_reserva.nf, "foi": True}
+    assert cliente.post("/api/nf/resolver-incerto", json=corpo, headers=OPERADOR).status_code == 500
+    assert _nf(nf_reserva.nf)["envio_olist_estado"] == "incerto"
+    monkeypatch.setattr(rota_olist, "_confirmar_envio_nf", original)
+    r = cliente.post("/api/nf/resolver-incerto", json=corpo, headers=OPERADOR)
+    assert r.status_code == 200, r.text
+    nf = _nf(nf_reserva.nf)
+    assert nf["envio_olist_estado"] is None and nf["quantidade_olist_enviada"] == 6
+    assert len(fake.escritas) == 1  # resolver nunca escreve na Olist
+
+
+def test_nf_resolucao_morta_no_meio_libera_depois_do_prazo(fake, nf_reserva):
+    """Processo morreu entre a reserva da resolução e o fim: depois do prazo o grupo resolve de novo."""
+    _respostas(fake, lambda pid, tipo: ESTOQUE_INCERTO)
+    cliente.post("/api/nf/atualizar", json={"item_id": nf_reserva.nf, "quantidade": 10}, headers=OPERADOR)
+    db = SessionLocal()
+    it = db.get(ItemEstoque, nf_reserva.nf)
+    novo = json.dumps({**json.loads(it.envio_olist_pendente),
+                       "resolvendo_em": (datetime.utcnow() - timedelta(seconds=10)).isoformat()})
+    it.envio_olist_pendente = novo
+    db.commit()
+    corpo = {"item_id": nf_reserva.nf, "foi": False}
+    assert cliente.post("/api/nf/resolver-incerto", json=corpo, headers=OPERADOR).status_code == 409  # em curso
+    it.envio_olist_pendente = json.dumps({**json.loads(novo),
+                                          "resolvendo_em": (datetime.utcnow() - timedelta(minutes=5)).isoformat()})
+    db.commit()
+    db.close()
+    r = cliente.post("/api/nf/resolver-incerto", json=corpo, headers=OPERADOR)
+    assert r.status_code == 200, r.text
+    assert (_item(nf_reserva.emb).quantidade_baixada or 0) == 0
+
+
+KIT_BAL = {"componentes": [
+    {"produto_id": "K1", "sku": "S1", "quantidade_real": 30, "quantidade_baixar": 10},
+    {"produto_id": "K2", "sku": "S2", "quantidade_real": 40, "quantidade_baixar": 20}]}
+KIT_BAIXA = {"componentes": [{"produto_id": "K1", "quantidade": 10, "sku": "S1"},
+                             {"produto_id": "K2", "quantidade": 20, "sku": "S2"}]}
+
+
+@pytest.mark.parametrize("foi", [True, False])
+def test_balanco_kit_s_incerta_prende_e_operador_resolve(fake, inbound_teste, foi):
+    """Fix round 1: S sem resposta no balanço do kit prende o item (incerto); a baixa do kit recusa
+    até resolver; 'foi' conta a peça como feita (não desce de novo), 'não foi' baixa ela."""
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITB")])
+    _respostas(fake, lambda pid, tipo: ESTOQUE_INCERTO if (pid, tipo) == ("K2", "S") else True)
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/balancear-kit", json=KIT_BAL, headers=OPERADOR)
+    assert r.status_code == 409 and r.json()["incerto"] is True, r.text
+    assert r.json()["movimento"]["produto_id"] == "K2" and r.json()["movimento"]["tipo"] == "S"
+    assert _item(iid).baixa_aplicada == 2 and _resumo(iid)["estado"] == "incerto"
+    escritas = list(fake.escritas)
+    assert escritas == [("K1", 30.0, "B"), ("K1", 10.0, "S"), ("K2", 40.0, "B"), ("K2", 20.0, "S")]
+
+    # Enquanto incerto, nem baixa do kit nem novo balanço escrevem.
+    for rota, corpo in (("baixar-kit", KIT_BAIXA), ("balancear-kit", KIT_BAL)):
+        r = cliente.post(f"/api/e/{eid}/i/{iid}/{rota}", json=corpo, headers=OPERADOR)
+        assert r.status_code == 409 and r.json()["incerto"] is True, (rota, r.text)
+    assert fake.escritas == escritas
+
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/resolver-incerto", json={"foi": foi}, headers=OPERADOR)
+    assert r.status_code == 200, r.text
+    assert [c["produto_id"] for c in r.json()["componentes_feitos"]] == (["K2"] if foi else [])
+    _respostas(fake, lambda pid, tipo: True)
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/baixar-kit", json=KIT_BAIXA, headers=OPERADOR)
+    assert r.status_code == 200, r.text
+    novas = fake.escritas[len(escritas):]
+    # K1 já tinha B+S certos no balanço, mas o balanço não o marca como feito (pré-existente, fora daqui);
+    # o que importa: K2 só desce de novo se a S incerta NÃO entrou.
+    assert (("K2", 20.0, "S") in novas) is (not foi)
+
+
+def test_balanco_kit_b_incerto_nao_apaga_feitos_antes_de_resolver(fake, inbound_teste):
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITC",
+                                      componentes_feitos=json.dumps([{"produto_id": "K1", "quantidade": 10}]))])
+    _respostas(fake, lambda pid, tipo: ESTOQUE_INCERTO if (pid, tipo) == ("K1", "B") else True)
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/balancear-kit", json=KIT_BAL, headers=OPERADOR)
+    assert r.status_code == 409 and r.json()["incerto"] is True
+    assert fake.escritas == [("K1", 30.0, "B")]  # parou no incerto
+    assert [c["produto_id"] for c in _resumo(iid)["componentes_feitos"]] == ["K1"]  # feitos real ficou
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/resolver-incerto", json={"foi": True}, headers=OPERADOR)
+    assert r.status_code == 200 and r.json()["componentes_feitos"] == []  # o B entrou: absorveu a baixa antiga
 
 
 # ===================== B: kit sem confirmação =====================

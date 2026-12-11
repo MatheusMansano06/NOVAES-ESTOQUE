@@ -391,6 +391,15 @@ def situacao_voo(chave, operacao) -> str:
     return "em_andamento" if idade < PRAZO_EM_VOO else "incerto"
 
 
+def resolucao_em_curso(operacao) -> bool:
+    """Outra tela reservou a resolução há pouco (resolvendo_em no JSON): espera ela terminar. Se ela
+    morreu no meio, depois do prazo a resolução fica livre de novo (nunca prende para sempre)."""
+    try:
+        return datetime.utcnow() - datetime.fromisoformat((operacao or {})["resolvendo_em"]) < PRAZO_EM_VOO
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def estado_envio_nf(item):
     """Subida de NF reservada: None (nada pendente) | 'enviando' | 'incerto' (sem resposta da Olist)."""
     if not getattr(item, "envio_olist_estado", None):

@@ -22,6 +22,7 @@ from app.rotas.comum import (
     _desfazer_reserva_inbound,
     estado_envio_nf,
     ler_json,
+    resolucao_em_curso,
     _itens_full_reduzidos,
     _normalizar_tokens,
     _operador_contexto,
@@ -986,21 +987,29 @@ async def atualizar_estoque_olist(request: Request):
         db.close()
 
 
-def _reservar_resolucao_nf(db, ids, bruto) -> bool:
+def _reservar_resolucao_nf(db, ids, bruto):
     """UPDATE atômico: só quem ainda vê o mesmo registro da subida incerta resolve (dois cliques não
-    aplicam duas vezes). Se pegou só parte do grupo, devolve e recusa."""
+    aplicam duas vezes). A reserva reescreve o registro com resolvendo_em e NÃO muda o estado: se a
+    resolução quebrar no meio, o grupo continua incerto e resolvível. Devolve o registro novo, ou None
+    (pegou só parte do grupo: devolve e recusa)."""
+    novo = json.dumps({**ler_json(bruto, {}), "resolvendo_em": datetime.utcnow().isoformat()})
     n = (db.query(ItemEstoque)
          .filter(ItemEstoque.id.in_(ids), ItemEstoque.envio_olist_pendente == bruto,
-                 ItemEstoque.envio_olist_estado.in_(("enviando", "incerto")))
-         .update({"envio_olist_estado": "resolvendo"}, synchronize_session=False))
+                 ItemEstoque.envio_olist_estado.in_(("enviando", "incerto", "resolvendo")))
+         .update({"envio_olist_pendente": novo}, synchronize_session=False))
     db.commit()
     if n == len(ids):
-        return True
-    db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids), ItemEstoque.envio_olist_estado == "resolvendo",
-                                 ItemEstoque.envio_olist_pendente == bruto) \
-        .update({"envio_olist_estado": "incerto"}, synchronize_session=False)
+        return novo
+    _devolver_resolucao_nf(db, ids, novo, bruto)
+    return None
+
+
+def _devolver_resolucao_nf(db, ids, novo, bruto) -> None:
+    """A resolução não terminou: o registro volta a ser o da subida incerta (fica resolvível já)."""
+    db.rollback()
+    db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids), ItemEstoque.envio_olist_pendente == novo) \
+        .update({"envio_olist_pendente": bruto}, synchronize_session=False)
     db.commit()
-    return False
 
 
 async def resolver_envio_incerto_olist(request: Request):
@@ -1011,6 +1020,7 @@ async def resolver_envio_incerto_olist(request: Request):
     libera os itens para enviar de novo. Só aceita subida que está mesmo incerta.
     """
     db = SessionLocal()
+    reserva = None
     try:
         corpo = await request.json()
         foi = (corpo or {}).get("foi")
@@ -1024,8 +1034,12 @@ async def resolver_envio_incerto_olist(request: Request):
         bruto = item.envio_olist_pendente
         d = ler_json(bruto, {})
         ids = d.get("ids") or [item.id]
-        if not _reservar_resolucao_nf(db, ids, bruto):
+        if resolucao_em_curso(d):
+            return _erro_nf("Esta subida está sendo resolvida em outra tela. Atualize em instantes.", 409)
+        novo = _reservar_resolucao_nf(db, ids, bruto)
+        if not novo:
             return _erro_nf("Esta subida acabou de ser resolvida em outra tela. Atualize.", 409)
+        reserva = (ids, novo, bruto)
         try:
             marca = datetime.fromisoformat(d["iniciado_em"])
         except (KeyError, TypeError, ValueError):
@@ -1042,6 +1056,7 @@ async def resolver_envio_incerto_olist(request: Request):
                 campos["estoque_olist_atualizado_em"] = None
             db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids)).update(campos, synchronize_session=False)
         db.commit()
+        reserva = None
         for i in ids:
             EM_VOO.pop(("nf", i), None)
         _registrar_log_operacao(request, "resolver_incerto_nf", "item_estoque", item.id,
@@ -1052,6 +1067,11 @@ async def resolver_envio_incerto_olist(request: Request):
                              **({"reserva_nao_desfeita": presos} if presos else {})})
     except Exception as e:
         db.rollback()
+        if reserva:  # quebrou depois de reservar: a subida continua incerta e resolvível
+            try:
+                _devolver_resolucao_nf(db, *reserva)
+            except Exception:
+                pass  # se nem isso deu, resolvendo_em vence em PRAZO_EM_VOO
         return _erro_nf(str(e), 500)
     finally:
         db.close()
