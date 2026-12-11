@@ -691,9 +691,36 @@ def _restaurar_full_original(db, request, item_ids, olist_produto_id, olist_sku)
         ))
 
 
+def _erro_nf(msg: str, status: int, **extra):
+    """Corpo com `erro` e `error` (o front atual lê err.error)."""
+    return JSONResponse({"erro": msg, "error": msg, **extra}, status_code=status)
+
+
+def _reservar_itens_nf(db, ids, marca) -> bool:
+    """UPDATE atômico: marca os itens como 'enviando' só se nenhum foi enviado/reservado.
+    True só se TODOS foram reservados; senão desfaz o que pegou."""
+    n = (db.query(ItemEstoque)
+         .filter(ItemEstoque.id.in_(ids), ItemEstoque.estoque_olist_atualizado_em.is_(None))
+         .update({"estoque_olist_atualizado_em": marca}, synchronize_session=False))
+    db.commit()
+    if n == len(ids):
+        return True
+    _soltar_itens_nf(db, ids, marca)
+    return False
+
+
+def _soltar_itens_nf(db, ids, marca) -> None:
+    db.rollback()
+    db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids), ItemEstoque.estoque_olist_atualizado_em == marca) \
+        .update({"estoque_olist_atualizado_em": None}, synchronize_session=False)
+    db.commit()
+
+
 async def atualizar_estoque_olist(request: Request):
     """Atualiza estoque do produto na Olist (entrada de mercadoria da NF)"""
     db = SessionLocal()
+    reservados = None
+    agora = None
     try:
         data = await request.json()
         item_id = data.get("item_id")
@@ -713,29 +740,54 @@ async def atualizar_estoque_olist(request: Request):
                 "error": "Produto não está vinculado à Olist"
             }, status_code=400)
 
-        # Trava contra subida repetida (auditoria I2): item que já subiu não sobe
-        # de novo sem `forcar`. Só alguns já enviados -> sobe só os pendentes.
+        # Trava contra subida repetida (auditoria I2/I4). Nunca escala quantidade:
+        # o número postado é exatamente o que o operador confirmou na tela.
         forcar = data.get("forcar") is True
+        somente_pendentes = data.get("somente_pendentes") is True
+        try:
+            qtd_num = float(quantidade)
+        except (TypeError, ValueError):
+            qtd_num = -1.0
+        if qtd_num < 0 or qtd_num != int(qtd_num):
+            return _erro_nf("Quantidade inválida: use um número inteiro maior ou igual a zero.", 400)
+        quantidade = qtd_num
         ids_grupo = item_ids if isinstance(item_ids, list) and item_ids else [item_id]
         itens_do_grupo = db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids_grupo)).all()
         ja_enviados = [i.id for i in itens_do_grupo if i.estoque_olist_atualizado_em]
+        pendentes = [i.id for i in itens_do_grupo if not i.estoque_olist_atualizado_em]
+        ids_enviar = [i.id for i in itens_do_grupo]
         if ja_enviados and not forcar:
-            if len(ja_enviados) >= len(itens_do_grupo):
-                return JSONResponse({
-                    "erro": "Esta NF já foi enviada para a Olist. Se precisa mesmo enviar de novo, confirme o reenvio.",
-                    "ja_enviados": ja_enviados,
-                }, status_code=409)
-            pesos_all = sum(_quantidade_item_para_olist(i) for i in itens_do_grupo)
-            pend = [i for i in itens_do_grupo if i.id not in ja_enviados]
-            pesos_pend = sum(_quantidade_item_para_olist(i) for i in pend)
-            quantidade = float(quantidade) * (pesos_pend / pesos_all) if pesos_all > 0 else 0
-            item_ids = [i.id for i in pend]
-        else:
-            ja_enviados = [] if forcar else ja_enviados
+            if not pendentes:
+                return _erro_nf("Esta NF já foi enviada para a Olist. Se precisa mesmo enviar de novo, confirme o reenvio.",
+                                409, ja_enviados=ja_enviados, pendentes=[])
+            if not somente_pendentes:
+                return _erro_nf("Parte desta NF já foi enviada para a Olist. Confira e envie só os itens pendentes, "
+                                "com a quantidade que você confirmou.",
+                                409, ja_enviados=ja_enviados, pendentes=pendentes)
+            if "quantidade" not in data:
+                return _erro_nf("Informe a quantidade dos itens pendentes.", 400)
+            ids_enviar = pendentes
+        item_ids = ids_enviar
+        ja_enviados = [] if forcar else ja_enviados
 
         agora = datetime.utcnow()
         modo_balanco = estoque_real is not None
         estoque_final_balanco = None
+        if modo_balanco:
+            try:
+                float(estoque_real)
+            except (TypeError, ValueError):
+                return JSONResponse({"error": "Estoque real inválido"}, status_code=400)
+
+        # Reserva atômica dos itens ANTES de falar com a Olist (duas requisições
+        # simultâneas não postam duas vezes). Com `forcar` o reenvio é explícito.
+        reservados = None
+        if not forcar:
+            if not _reservar_itens_nf(db, ids_enviar, agora):
+                return _erro_nf("Outra subida desta NF está em andamento ou acabou de terminar. Atualize a tela.",
+                                409, ja_enviados=ids_enviar, pendentes=[])
+            reservados = ids_enviar
+
 
         # Conferente marcou "segurar a quantidade original" em itens com FULL reduzido.
         restaurar_ids = data.get("restaurar_full_item_ids") or []
@@ -817,6 +869,11 @@ async def atualizar_estoque_olist(request: Request):
                 it.olist_produto_id = item.olist_produto_id
                 it.olist_sku = item.olist_sku
                 it.olist_nome = item.olist_nome
+                if total_pesos <= 0:
+                    # nada a distribuir: não marca como enviado (e libera a reserva)
+                    if not forcar:
+                        it.estoque_olist_atualizado_em = None
+                    continue
                 it.estoque_olist_atualizado_em = agora
                 if total_pesos > 0:
                     if idx == len(itens_grupo) - 1:
@@ -865,6 +922,8 @@ async def atualizar_estoque_olist(request: Request):
             })
         else:
             db.rollback()  # desfaz tb as reservas do inbound
+            if reservados:
+                _soltar_itens_nf(db, reservados, agora)
             return JSONResponse({
                 "error": "Falha ao atualizar estoque na Olist",
                 "detalhe": olist._ultimo_erro_estoque,
@@ -872,6 +931,11 @@ async def atualizar_estoque_olist(request: Request):
 
     except Exception as e:
         db.rollback()
+        if reservados:
+            try:
+                _soltar_itens_nf(db, reservados, agora)
+            except Exception:
+                db.rollback()
         return JSONResponse({"error": str(e)}, status_code=500)
     finally:
         db.close()

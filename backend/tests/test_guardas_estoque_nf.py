@@ -1,6 +1,7 @@
 """Guardas da entrada de NF e dos vínculos salvos (auditoria 11/12/2026: I2, I4, I9).
 Nenhuma chamada real à Olist: OlistIntegration.atualizar_estoque é trocada por um registrador."""
 
+import threading
 import uuid
 from datetime import datetime
 
@@ -104,13 +105,68 @@ def test_subir_nf_repetida_com_forcar_aceita(nf, escritas):
     assert len(escritas) == 2
 
 
-def test_subir_nf_parcial_sobe_so_pendentes(nf, escritas):
+def test_subir_nf_parcial_recusa_409_sem_postar(nf, escritas):
     db, pid, ids = nf
     _marcar_enviado(db, ids[:1])
     r = cliente.post("/api/atualizar", json={"item_id": ids[0], "item_ids": ids, "quantidade": 20, "tipo": "E"})
-    assert r.status_code == 200
-    assert r.json()["ja_enviados"] == ids[:1]
-    assert escritas == [(pid, 10.0, "E")]
+    assert r.status_code == 409
+    j = r.json()
+    assert j["ja_enviados"] == ids[:1] and j["pendentes"] == ids[1:]
+    assert j["erro"] == j["error"]
+    assert escritas == []
+
+
+def test_subir_nf_parcial_somente_pendentes_posta_quantidade_exata(nf, escritas):
+    db, pid, ids = nf
+    _marcar_enviado(db, ids[:1])
+    corpo = {"item_id": ids[0], "item_ids": ids, "quantidade": 7, "tipo": "E", "somente_pendentes": True}
+    assert cliente.post("/api/atualizar", json=corpo).status_code == 200
+    assert escritas == [(pid, 7.0, "E")]
+    db.expire_all()
+    assert db.get(ItemEstoque, ids[1]).estoque_olist_atualizado_em is not None
+    # segunda vez: tudo enviado -> 409
+    assert cliente.post("/api/atualizar", json=corpo).status_code == 409
+    assert len(escritas) == 1
+
+
+def test_subir_nf_quantidade_fracionada_ou_negativa_400(nf, escritas):
+    db, pid, ids = nf
+    for q in (2.5, -1, "x"):
+        r = cliente.post("/api/atualizar", json={"item_id": ids[0], "item_ids": ids, "quantidade": q})
+        assert r.status_code == 400 and r.json()["erro"] == r.json()["error"]
+    assert escritas == []
+
+
+def test_subir_nf_falha_na_olist_libera_reserva(nf, monkeypatch):
+    db, pid, ids = nf
+    monkeypatch.setattr(OlistIntegration, "atualizar_estoque", lambda self, *a, **k: False)
+    r = cliente.post("/api/atualizar", json={"item_id": ids[0], "item_ids": ids, "quantidade": 20})
+    assert r.status_code == 500
+    db.expire_all()
+    assert all(db.get(ItemEstoque, i).estoque_olist_atualizado_em is None for i in ids)
+
+
+def test_subir_nf_simultanea_so_uma_posta(nf, escritas, monkeypatch):
+    db, pid, ids = nf
+    barreira = threading.Barrier(2, timeout=10)
+    original = rota_olist._reservar_itens_nf
+
+    def reservar(*a, **k):
+        barreira.wait()
+        return original(*a, **k)
+
+    monkeypatch.setattr(rota_olist, "_reservar_itens_nf", reservar)
+    corpo = {"item_id": ids[0], "item_ids": ids, "quantidade": 20, "tipo": "E"}
+    codigos = []
+
+    def disparar():
+        codigos.append(TestClient(app_teste).post("/api/atualizar", json=corpo).status_code)
+
+    ts = [threading.Thread(target=disparar) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(codigos) == [200, 409]
+    assert len(escritas) == 1
 
 
 def test_deletar_vinculo_nao_mexe_na_olist(nf, escritas):
