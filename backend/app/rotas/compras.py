@@ -1,24 +1,21 @@
-"""Rotas de compras e custos: lista de compra, preços, custos, apelidos e calculadora TikTok."""
+"""Rotas de compras e custos: lista de compra (proxy do WMS), preços, custos, apelidos e calculadora TikTok."""
 from starlette.responses import JSONResponse
 from starlette.requests import Request
 from database import SessionLocal
 import asyncio
+import os
 import threading
-import re
-from typing import Dict
-from datetime import datetime, timedelta
+import time
+from datetime import datetime
+
+import httpx
+
 from app.models import (
     ApelidoFornecedor,
     PrecoVendaProduto,
-    MercadoLivreItemCache,
     CustoProduto,
-    OlistEstoqueSnapshot,
     CalculoTikTok,
 )
-from app.utils.lista_compra import calcular_lista_compra, registrar_snapshot_vendas
-from app.integracoes.olist import olist
-from app.integracoes.mercado_livre import ml
-from app.integracoes.shopee import shopee
 from app.central.financeiro.custos import limpar_cache as limpar_cache_custos, registrar_custo
 
 from app.rotas.comum import (
@@ -27,104 +24,64 @@ from app.rotas.comum import (
 )
 
 
-_lista_compra_lock = threading.Lock()
-_lista_compra_estado: Dict = {
-    "status": "idle",  # idle | rodando | pronto | erro
-    "resultado": None,
-    "erro": None,
-    "iniciado_em": None,
-    "concluido_em": None,
-}
+# Lista de Compra: vem pronta do sistema do Júlio (WMS), com os mesmos números de lá.
+# Aqui só guardamos uma cópia por 10 min e a última boa, para quando o WMS cair.
+_LISTA_TTL_SEGUNDOS = 600
+_LISTA_ESPERA_FALHA = 30  # depois de uma falha, nem tenta o WMS por 30 s (não empilha pedidos de 20 s)
+_LISTA_FRESH_MINIMO = 15  # "Atualizar" logo depois de uma busca boa só devolve a cópia
+_LISTA_TIMEOUT = httpx.Timeout(20, connect=5)
+_lista_lock = threading.Lock()
+_lista_cache: dict = {"dados": None, "em": 0.0, "falha_em": None, "erro": None}
 
 
-def _rodar_lista_compra_parados() -> None:
-    """
-    Roda em thread separada (nunca no event loop) — a varredura da Olist é
-    lenta (throttle de 120/min em ~665 produtos ativos) e uma request síncrona
-    desse tamanho trava TODO o resto do app, que roda num único worker.
-    """
-    global _lista_compra_estado
+def _buscar_lista_wms(fresh: bool) -> tuple[dict | None, str | None]:
+    """(lista, None) ou (None, motivo em português). O token nunca sai daqui."""
+    url = os.environ.get("WMS_URL", "https://nvs-wms-v2-production.up.railway.app").rstrip("/")
+    segredo = os.environ.get("FINANCEIRO_SHARED_READ_TOKEN", "").strip()
     try:
-        db = SessionLocal()
-        try:
-            ml_parados = [
-                {"item_id": i.item_id, "sku": i.sku, "titulo": i.titulo, "estoque": i.estoque_disponivel or 0}
-                for i in db.query(MercadoLivreItemCache).filter(
-                    MercadoLivreItemCache.status == "paused",
-                    MercadoLivreItemCache.estoque_disponivel == 0,
-                ).all()
-            ]
-        finally:
-            db.close()
-
-        shopee_parados = shopee.listar_pausados_sem_estoque() if shopee.configurado else []
-        olist_parados = olist.listar_ativos_com_estoque_zero()
-
-        por_sku: Dict[str, Dict] = {}
-
-        def _chave(sku: str) -> str:
-            return (sku or "").strip().upper()
-
-        for item in ml_parados:
-            chave = _chave(item["sku"])
-            if not chave:
-                continue
-            registro = por_sku.setdefault(chave, {"sku": item["sku"], "nome": item["titulo"], "canais": {}})
-            registro["canais"]["mercado_livre"] = {"item_id": item["item_id"], "estoque": item["estoque"]}
-            registro["nome"] = registro["nome"] or item["titulo"]
-
-        for item in shopee_parados:
-            chave = _chave(item["sku"])
-            if not chave:
-                continue
-            registro = por_sku.setdefault(chave, {"sku": item["sku"], "nome": item["nome"], "canais": {}})
-            registro["canais"]["shopee"] = {"item_id": item["item_id"], "estoque": item["estoque"]}
-            registro["nome"] = registro["nome"] or item["nome"]
-
-        for item in olist_parados:
-            chave = _chave(item["sku"])
-            if not chave:
-                continue
-            registro = por_sku.setdefault(chave, {"sku": item["sku"], "nome": item["nome"], "canais": {}})
-            registro["canais"]["olist"] = {"produto_id": item["produto_id"], "estoque": item["estoque"]}
-            registro["nome"] = registro["nome"] or item["nome"]
-
-        lista = sorted(por_sku.values(), key=lambda r: (-len(r["canais"]), r["sku"]))
-        _lista_compra_estado.update({
-            "status": "pronto",
-            "resultado": {
-                "total": len(lista),
-                "por_canal": {
-                    "mercado_livre": len(ml_parados),
-                    "shopee": len(shopee_parados),
-                    "olist": len(olist_parados),
-                },
-                "itens": lista,
-            },
-            "erro": None,
-            "concluido_em": datetime.utcnow().isoformat(),
-        })
-    except Exception as e:
-        print(f"[LISTA-COMPRA] Erro na varredura: {e}")
-        _lista_compra_estado.update({"status": "erro", "erro": str(e), "concluido_em": datetime.utcnow().isoformat()})
+        r = httpx.get(f"{url}/api/financeiro-ml/lista-compra", timeout=_LISTA_TIMEOUT,
+                      params={"fresh": "true" if fresh else "false"},
+                      headers={"Authorization": f"Bearer {segredo}"})
+    except httpx.HTTPError:
+        return None, "O sistema do Júlio não respondeu."
+    if r.status_code != 200:
+        return None, f"O sistema do Júlio recusou o pedido (HTTP {r.status_code})."
+    try:
+        dados = r.json()
+    except ValueError:
+        dados = None
+    if not isinstance(dados, dict) or not isinstance(dados.get("linhas"), list):
+        return None, "O sistema do Júlio devolveu uma lista em formato inesperado."
+    return dados, None
 
 
-async def lista_compra_parados_iniciar(request: Request):
-    """POST /api/lista-compra/parados/iniciar — dispara a varredura em background e devolve na hora."""
-    with _lista_compra_lock:
-        if _lista_compra_estado["status"] == "rodando":
-            return JSONResponse({"status": "rodando", "iniciado_em": _lista_compra_estado["iniciado_em"]})
-        _lista_compra_estado.update({
-            "status": "rodando", "resultado": None, "erro": None,
-            "iniciado_em": datetime.utcnow().isoformat(), "concluido_em": None,
-        })
-        threading.Thread(target=_rodar_lista_compra_parados, daemon=True).start()
-    return JSONResponse({"status": "rodando", "iniciado_em": _lista_compra_estado["iniciado_em"]})
-
-
-async def lista_compra_parados_status(request: Request):
-    """GET /api/lista-compra/parados — status/resultado da última varredura disparada."""
-    return JSONResponse(_lista_compra_estado)
+async def lista_compra(request: Request):
+    """GET /api/lista-compra[?fresh=1] — só leitura. Cópia de 10 min; fresh pula a cópia (se tiver 15 s ou mais).
+    WMS fora: devolve a última lista boa com desatualizada=true, ou 503 se não houver; após uma falha
+    espera 30 s antes de tentar o WMS de novo."""
+    if not os.environ.get("FINANCEIRO_SHARED_READ_TOKEN", "").strip():
+        return JSONResponse({"erro": "Conexão com o sistema do Júlio não configurada"}, status_code=503)
+    fresh = (request.query_params.get("fresh") or "").lower() in ("1", "true", "sim")
+    # Um pedido por vez ao WMS: quem chega junto espera e aproveita a cópia nova.
+    with _lista_lock:
+        cache = _lista_cache
+        agora = time.monotonic()
+        if cache["dados"] is not None:
+            idade = agora - cache["em"]
+            if idade < _LISTA_FRESH_MINIMO or (not fresh and idade < _LISTA_TTL_SEGUNDOS):
+                return JSONResponse({**cache["dados"], "desatualizada": False}, headers={"Cache-Control": "no-store"})
+        if cache["falha_em"] is not None and agora - cache["falha_em"] < _LISTA_ESPERA_FALHA:
+            dados, erro = None, cache["erro"]
+        else:
+            dados, erro = _buscar_lista_wms(fresh)
+            if dados is not None:
+                cache.update(dados=dados, em=time.monotonic(), falha_em=None, erro=None)
+                return JSONResponse({**dados, "desatualizada": False}, headers={"Cache-Control": "no-store"})
+            cache.update(falha_em=time.monotonic(), erro=erro)
+        if cache["dados"] is not None:
+            return JSONResponse({**cache["dados"], "desatualizada": True, "erro": erro},
+                                headers={"Cache-Control": "no-store"})
+        return JSONResponse({"erro": f"{erro} Ainda não há lista guardada para mostrar."}, status_code=503)
 
 
 async def apelidos_fornecedores(request: Request):
@@ -380,219 +337,6 @@ async def tiktok_calculo_excluir(request: Request):
         db.close()
 
 
-_lock_estoque_olist = threading.Lock()
-
-
-def _refrescar_estoque_olist():
-    """Atualiza o snapshot do saldo da Olist (estoque orgânico) p/ todos os SKUs
-    ativos do ML. Roda em segundo plano: 1 chamada por SKU (throttled pela Olist)."""
-    if not _lock_estoque_olist.acquire(blocking=False):
-        return
-    db = SessionLocal()
-    try:
-        ativos = db.query(MercadoLivreItemCache.sku).filter(
-            MercadoLivreItemCache.status == "active"
-        ).all()
-        skus = sorted({(s[0] or "").strip().upper() for s in ativos if s[0]})
-        if not skus:
-            return
-        snapshots_existentes = db.query(OlistEstoqueSnapshot).filter(
-            OlistEstoqueSnapshot.sku.is_not(None),
-            OlistEstoqueSnapshot.produto_id.is_not(None),
-        ).all()
-        mapa_fixado = {}
-        mapa_fixado_norm = {}
-        for row in snapshots_existentes:
-            sku_row = (row.sku or "").strip().upper()
-            pid_row = str(row.produto_id or "").strip()
-            sku_row_norm = _normalizar_sku_lista_compra(sku_row)
-            if sku_row and pid_row and sku_row not in mapa_fixado:
-                mapa_fixado[sku_row] = pid_row
-            if sku_row_norm and pid_row and sku_row_norm not in mapa_fixado_norm:
-                mapa_fixado_norm[sku_row_norm] = pid_row
-
-        # Mapa SKU -> produto_id da Olist (1 carga em bulk do cache de produtos)
-        try:
-            produtos = olist.listar_todos_produtos(limite=5000)
-        except Exception:
-            produtos = []
-        mapa = {}
-        mapa_norm = {}
-        for p in produtos:
-            sk = (p.get("sku") or p.get("codigo_produto") or "").strip().upper()
-            pid = str(p.get("id") or "").strip()
-            sk_norm = _normalizar_sku_lista_compra(sk)
-            if sk and pid and sk not in mapa:
-                mapa[sk] = pid
-            if sk_norm and pid and sk_norm not in mapa_norm:
-                mapa_norm[sk_norm] = pid
-        for sku in skus:
-            sku_norm = _normalizar_sku_lista_compra(sku)
-            pid = (
-                mapa_fixado.get(sku)
-                or (mapa_fixado_norm.get(sku_norm) if sku_norm else None)
-                or mapa.get(sku)
-                or (mapa_norm.get(sku_norm) if sku_norm else None)
-            )
-            if not pid and sku_norm:
-                try:
-                    candidatos = olist.buscar_produtos(sku, limite_resultados=10)
-                except Exception:
-                    candidatos = []
-                for candidato in candidatos:
-                    cand_sku = (candidato.get("sku") or candidato.get("codigo_produto") or "").strip()
-                    if _normalizar_sku_lista_compra(cand_sku) == sku_norm:
-                        pid = str(candidato.get("id") or "").strip()
-                        break
-            if not pid:
-                continue
-            try:
-                est = olist.obter_estoque(pid)
-            except Exception:
-                est = None
-            saldo = (est or {}).get("saldo")
-            if saldo is None:
-                continue
-            row = db.query(OlistEstoqueSnapshot).filter(OlistEstoqueSnapshot.sku == sku).first()
-            if not row:
-                row = OlistEstoqueSnapshot(sku=sku)
-                db.add(row)
-            row.produto_id = pid
-            row.saldo = float(saldo)
-            row.atualizado_em = datetime.utcnow()
-            db.commit()
-    except Exception as e:
-        print(f"[LISTA-COMPRA] Erro ao refrescar estoque Olist: {e}")
-        db.rollback()
-    finally:
-        db.close()
-        _lock_estoque_olist.release()
-
-
-def _normalizar_sku_lista_compra(valor: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(valor or "").lower())
-
-
-async def lista_compra_atualizar_estoque(request: Request):
-    """POST — dispara a atualização do snapshot de estoque da Olist (background)."""
-    if _lock_estoque_olist.locked():
-        return JSONResponse({"status": "ja_rodando"})
-    threading.Thread(target=_refrescar_estoque_olist, daemon=True).start()
-    return JSONResponse({"status": "iniciado"})
-
-
-async def lista_compra_vincular_estoque_olist(request: Request):
-    """Vínculo manual SKU ML -> produto Olist para a Lista de Compra."""
-    db = SessionLocal()
-    try:
-        try:
-            body = await request.json()
-        except Exception:
-            body = {}
-
-        sku = str(body.get("sku") or "").strip().upper()
-        produto_id = str(body.get("produto_id") or "").strip()
-        if not sku or not produto_id:
-            return JSONResponse({"erro": "SKU e produto_id são obrigatórios"}, status_code=400)
-
-        produto = None
-        try:
-            produto = olist.obter_produto_por_id(produto_id)
-        except Exception:
-            produto = None
-
-        try:
-            est = olist.obter_estoque(produto_id, usar_cache=False)
-        except Exception:
-            est = None
-        if est is None:
-            return JSONResponse({"erro": "Não consegui ler o estoque deste produto na Olist"}, status_code=502)
-
-        row = db.query(OlistEstoqueSnapshot).filter(OlistEstoqueSnapshot.sku == sku).first()
-        if not row:
-            row = OlistEstoqueSnapshot(sku=sku)
-            db.add(row)
-
-        row.sku = sku
-        row.produto_id = produto_id
-        row.saldo = float((est or {}).get("saldo") or 0)
-        row.atualizado_em = datetime.utcnow()
-        db.commit()
-
-        return JSONResponse({
-            "sucesso": True,
-            "sku": sku,
-            "produto_id": produto_id,
-            "produto_nome": (produto or {}).get("nome"),
-            "produto_sku": (produto or {}).get("sku"),
-            "saldo": row.saldo,
-        })
-    except Exception as e:
-        db.rollback()
-        return JSONResponse({"erro": str(e)}, status_code=500)
-    finally:
-        db.close()
-
-
-async def lista_compra(request: Request):
-    """GET /api/lista-compra?meta_dias=75 — lista de compra priorizada:
-    curva ABC (unidades vendidas) + estoque FULL (ML) / orgânico (Olist) + velocidade."""
-    db = SessionLocal()
-    try:
-        try:
-            meta_dias = int(request.query_params.get("meta_dias") or 75)
-        except (TypeError, ValueError):
-            meta_dias = 75
-        meta_dias = max(1, min(365, meta_dias))
-        # Garante date_created dos ativos (base da velocidade no bootstrap).
-        try:
-            faltando = db.query(MercadoLivreItemCache).filter(
-                MercadoLivreItemCache.status == "active",
-                MercadoLivreItemCache.date_created.is_(None),
-            ).all()
-            ids = [r.item_id for r in faltando if r.item_id]
-            if ids:
-                mapa = ml._date_created_map(ids)
-                mudou = False
-                for r in faltando:
-                    dc = mapa.get(str(r.item_id))
-                    if dc:
-                        r.date_created = dc
-                        mudou = True
-                if mudou:
-                    db.commit()
-        except Exception:
-            db.rollback()
-        # Acumula a foto de vendas do dia (no máx 1x/dia) p/ refinar a velocidade
-        try:
-            registrar_snapshot_vendas(db)
-        except Exception:
-            db.rollback()
-
-        # Snapshot do estoque da Olist (orgânico). Auto-atualiza em background se
-        # estiver vazio ou velho (>12h); a resposta usa o que já existe.
-        snaps_olist = db.query(OlistEstoqueSnapshot).all()
-        estoque_olist = {s.sku: s.saldo for s in snaps_olist if s.sku is not None}
-        ultima = max((s.atualizado_em for s in snaps_olist if s.atualizado_em), default=None)
-        atualizando = _lock_estoque_olist.locked()
-        precisa = (not snaps_olist) or (ultima is None) or ((datetime.utcnow() - ultima) > timedelta(hours=12))
-        if precisa and not atualizando:
-            threading.Thread(target=_refrescar_estoque_olist, daemon=True).start()
-            atualizando = True
-
-        dados = calcular_lista_compra(db, meta_dias=meta_dias, estoque_olist=estoque_olist)
-        dados["estoque_olist"] = {
-            "atualizado_em": ultima.isoformat() if ultima else None,
-            "atualizando": atualizando,
-            "skus": len(estoque_olist),
-        }
-        return JSONResponse(dados, headers={"Cache-Control": "no-store"})
-    except Exception as e:
-        return JSONResponse({"erro": str(e)}, status_code=500)
-    finally:
-        db.close()
-
-
 rotas = [
     Route("/api/apelidos-fornecedores", apelidos_fornecedores, methods=["GET", "POST"]),
     Route("/api/precos-venda", precos_venda, methods=["GET", "POST"]),
@@ -601,8 +345,4 @@ rotas = [
     Route("/api/comparativo-skus", comparativo_skus, methods=["GET"]),
     Route("/api/tiktok/calculos/{calculo_id:int}", tiktok_calculo_excluir, methods=["DELETE", "PATCH"]),
     Route("/api/lista-compra", lista_compra, methods=["GET"]),
-    Route("/api/lista-compra/atualizar-estoque", lista_compra_atualizar_estoque, methods=["POST"]),
-    Route("/api/lista-compra/vincular-estoque-olist", lista_compra_vincular_estoque_olist, methods=["POST"]),
-    Route("/api/lista-compra/parados", lista_compra_parados_status, methods=["GET"]),
-    Route("/api/lista-compra/parados/iniciar", lista_compra_parados_iniciar, methods=["POST"]),
 ]

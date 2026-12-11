@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react'
 
 export type Platform = 'ml' | 'shopee' | 'operacao'
-export type Atalho = 'lista-compra' | 'estoque-embalagens' | 'radar-full'
+export type Atalho = 'estoque-embalagens' | 'radar-full'
 
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
 
@@ -54,14 +54,6 @@ export function LogoOperacao() {
       <g stroke="#fff" strokeWidth="6" strokeLinecap="round">
         <path d="M80 57v8M80 99v8M55 82h8M97 82h8" />
       </g>
-    </svg>
-  )
-}
-
-function IconeLista() {
-  return (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
     </svg>
   )
 }
@@ -191,7 +183,6 @@ export function PlataformaSelecao({
 
   const primeiroNome = operadorNome.trim().split(/\s+/)[0] || 'operador'
   const ferramentas: Array<{ chave: Atalho; nome: string; icone: ReactNode }> = [
-    { chave: 'lista-compra', nome: 'Lista de compra', icone: <IconeLista /> },
     { chave: 'estoque-embalagens', nome: 'Embalagens', icone: <IconeCaixa /> },
     { chave: 'radar-full', nome: 'Radar de envio', icone: <IconeCaminhao /> },
   ]

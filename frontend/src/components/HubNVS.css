@@ -443,7 +443,8 @@
 
 .hub-cartoes {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, 232px);
   gap: 24px;
   padding: 24px;
 }
@@ -558,11 +559,23 @@
   transform: none;
 }
 
+/* Notebook estreito / tablet: os 4 cartões em 2×2, um pouco mais baixos. */
+@media (min-width: 720px) and (max-width: 1099px) {
+  .hub-cartoes {
+    grid-template-columns: repeat(2, 232px);
+    gap: 20px;
+  }
+
+  .hub-cartao {
+    height: 228px;
+  }
+}
+
 /* ── Telas estreitas: cartões empilham em linhas ─────────────────────── */
 
 @media (max-width: 719px) {
   .hub-cartoes {
-    flex-direction: column;
+    grid-template-columns: 1fr;
     gap: 14px;
     width: min(100%, 440px);
     padding: 80px 20px 24px;

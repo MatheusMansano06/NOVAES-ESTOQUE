@@ -8,7 +8,7 @@ import { DivergenciasFull } from './components/DivergenciasFull'
 import { AnunciosMercadoLivre } from './components/AnunciosMercadoLivre'
 import { Garimpador } from './components/Garimpador'
 import { GestaoOperadores } from './components/GestaoOperadores'
-import { ListaCompra } from './components/ListaCompra'
+import { ListaCompraNova } from './components/compras/ListaCompraNova'
 import { RadarFull } from './components/RadarFull'
 import { DivergenciaDimensoes } from './components/DivergenciaDimensoes'
 import { NegociacaoShopee } from './components/NegociacaoShopee'
@@ -1653,6 +1653,7 @@ function App() {
         { key: 'devolucoes', label: 'Devoluções', icon: 'sync', active: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
         { key: 'notas', label: 'Entrada de Produtos', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
         { key: 'full-sep', label: 'Separação FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
+        { key: 'lista-compra', label: 'Lista de Compra', icon: 'cart', active: pagina === 'lista-compra', onClick: () => setPagina('lista-compra') },
       ],
     },
   ]
@@ -2949,8 +2950,8 @@ function App() {
   if (pagina === 'lista-compra') {
     return renderComShell(
       'Lista de Compra',
-      'Prioridade de compra pela curva ABC do ML cruzada com estoque e velocidade de venda.',
-      <ListaCompra />
+      'O que comprar: vendas de 30 dias nas 3 plataformas, estoque Galpão + Full e curva ABC.',
+      <ListaCompraNova />
     )
   }
 
