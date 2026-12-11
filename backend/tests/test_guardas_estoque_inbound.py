@@ -108,6 +108,32 @@ def inbound_teste():
     db.close()
 
 
+@pytest.fixture
+def juntos_na_trava(monkeypatch):
+    """As duas threads passam pelas checagens do ORM e só então disputam o UPDATE
+    condicional juntas: assim o teste exercita a trava atômica, não a pré-checagem."""
+    barreira = threading.Barrier(2, timeout=10)
+    original = inbound._reservar_item
+    disputas = []
+
+    def reservar(*a, **kw):
+        barreira.wait()
+        ganhou = original(*a, **kw)
+        disputas.append(ganhou)
+        return ganhou
+
+    monkeypatch.setattr(inbound, "_reservar_item", reservar)
+    return disputas
+
+
+def _rodar_juntas(alvo):
+    threads = [threading.Thread(target=alvo) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+
 def _item(iid):
     db = SessionLocal()
     try:
@@ -145,7 +171,7 @@ def test_baixa_em_massa_pula_nao_enviar_em_espera_falta_kit(fake, inbound_teste)
     assert [_item(i).baixa_aplicada for i in ids] == [0, 0, 0, 0, 1]
 
 
-def test_baixa_concorrente_so_uma_escrita(fake, inbound_teste):
+def test_baixa_concorrente_so_uma_escrita(fake, inbound_teste, juntos_na_trava):
     fake.espera = 0.4
     eid, (iid,) = inbound_teste([dict()])
     resultados = []
@@ -160,12 +186,9 @@ def test_baixa_concorrente_so_uma_escrita(fake, inbound_teste):
         finally:
             db.close()
 
-    threads = [threading.Thread(target=baixar) for _ in range(2)]
-    for t in threads:
-        t.start()
-        time.sleep(0.05)
-    for t in threads:
-        t.join()
+    _rodar_juntas(baixar)
+
+    assert sorted(juntos_na_trava) == [False, True]  # as duas chegaram ao UPDATE; só uma levou
 
     assert len(fake.escritas) == 1
     status = sorted(r["status"] for r in resultados)
@@ -267,7 +290,7 @@ def test_excluir_inbound_com_reserva_ou_baixa_recusa_409(fake, inbound_teste):
         assert _item(iid) is None
 
 
-def test_desfazer_concorrente_so_uma_escrita(fake, inbound_teste):
+def test_desfazer_concorrente_so_uma_escrita(fake, inbound_teste, juntos_na_trava):
     fake.espera = 0.4
     eid, (iid,) = inbound_teste([dict(baixa_aplicada=1, quantidade_baixada=5, olist_produto_id="DESF-1")])
     req = SimpleNamespace(path_params={"embale_id": str(eid), "item_id": str(iid)}, scope=REQ.scope)
@@ -276,12 +299,9 @@ def test_desfazer_concorrente_so_uma_escrita(fake, inbound_teste):
     def desfazer():
         codigos.append(asyncio.run(inbound.desfazer_item_embale(req)).status_code)
 
-    threads = [threading.Thread(target=desfazer) for _ in range(2)]
-    for t in threads:
-        t.start()
-        time.sleep(0.05)
-    for t in threads:
-        t.join()
+    _rodar_juntas(desfazer)
+
+    assert sorted(juntos_na_trava) == [False, True]  # as duas chegaram ao UPDATE; só uma levou
 
     assert fake.escritas == [("DESF-1", 5.0, "E")]
     assert sorted(codigos) == [200, 409]
