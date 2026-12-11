@@ -1,4 +1,5 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react'
+import { useRef } from 'react'
+import type { ButtonHTMLAttributes, HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
 import './primitivos.css'
 
 export function Botao({
@@ -35,14 +36,29 @@ export function AbasSegmentadas<T extends string>({
   onChange: (v: T) => void
   rotuloAria: string
 }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([])
+  const aoTeclar = (e: KeyboardEvent, i: number) => {
+    const n = opcoes.length
+    const alvo =
+      e.key === 'ArrowRight' ? (i + 1) % n : e.key === 'ArrowLeft' ? (i - 1 + n) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : -1
+    if (alvo < 0) return
+    e.preventDefault()
+    onChange(opcoes[alvo].id)
+    refs.current[alvo]?.focus()
+  }
   return (
     <div className="nvs-abas" role="tablist" aria-label={rotuloAria}>
-      {opcoes.map((o) => (
+      {opcoes.map((o, i) => (
         <button
           key={o.id}
+          ref={(el) => {
+            refs.current[i] = el
+          }}
           type="button"
           role="tab"
           aria-selected={o.id === valor}
+          tabIndex={o.id === valor ? 0 : -1}
+          onKeyDown={(e) => aoTeclar(e, i)}
           className="nvs-abas__aba"
           onClick={() => onChange(o.id)}
         >
