@@ -20,6 +20,7 @@ export type OperadorHub = { id: number; nome: string }
 
 // Sem PIN (adendo 2): o Hub sempre começa em repouso e o logo sempre abre.
 type Props = {
+  iniciarAberto?: boolean // voltando de uma ferramenta: já abre nos 3 cartões, sem órbita nem desdobrar
   entrando: boolean // entrada do operador em andamento
   erro: string // falha ao entrar como operador (aparece na escolha)
   operadores: OperadorHub[]
@@ -78,12 +79,14 @@ const LOGO = '/assets/nvs-tech-logo.png' // recortado e com fundo transparente (
 const espera = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const inerte = (sim: boolean) => (sim ? { inert: '' } : {})
 
-export function HubNVS({ entrando, erro, operadores, onAbrir }: Props) {
+export function HubNVS({ iniciarAberto = false, entrando, erro, operadores, onAbrir }: Props) {
   const reduzir = !!useReducedMotion()
   const [escopo, animar] = useAnimate<HTMLDivElement>()
   const logoRef = useRef<HTMLButtonElement>(null)
-  const [fase, setFase] = useState<Fase>('repouso')
-  const [orbitaFora, setOrbitaFora] = useState(false)
+  const [fase, setFase] = useState<Fase>(iniciarAberto ? 'aberto' : 'repouso')
+  const [orbitaFora, setOrbitaFora] = useState(iniciarAberto)
+  // Montou já aberto: folha e cartões aparecem prontos (classe tira o "invisível até animar").
+  const [pronto, setPronto] = useState(iniciarAberto)
   // Ferramenta escolhida: o cartão vira um painel com os operadores (quem está usando?).
   const [escolhido, setEscolhido] = useState<DestinoHub | null>(null)
   const painelRef = useRef<HTMLDivElement>(null)
@@ -91,9 +94,9 @@ export function HubNVS({ entrando, erro, operadores, onAbrir }: Props) {
   const trocandoEscolha = useRef(false)
 
   // Carta dobrada em três: aba de cima dobrada por cima (-180°), aba de baixo por baixo (180°).
-  const giroCima = useMotionValue(-180)
-  const giroBaixo = useMotionValue(180)
-  const ergue = useMotionValue(0) // 0 → 1 durante o desdobrar (sobe e assenta)
+  const giroCima = useMotionValue(iniciarAberto ? 0 : -180)
+  const giroBaixo = useMotionValue(iniciarAberto ? 0 : 180)
+  const ergue = useMotionValue(iniciarAberto ? 1 : 0) // 0 → 1 durante o desdobrar (sobe e assenta)
   const inclina = useInclinacao(!reduzir)
 
   const abrir = async () => {
@@ -271,7 +274,9 @@ export function HubNVS({ entrando, erro, operadores, onAbrir }: Props) {
 
   // Hub fechou (ou a sessão caiu): a próxima abertura começa dos 3 cartões.
   useEffect(() => {
-    if (fase === 'repouso') setEscolhido(null)
+    if (fase !== 'repouso') return
+    setEscolhido(null)
+    setPronto(false)
   }, [fase])
 
   // Esc: com a escolha aberta volta aos cartões; senão fecha o Hub. Ref evita re-registrar a cada render.
@@ -335,12 +340,14 @@ export function HubNVS({ entrando, erro, operadores, onAbrir }: Props) {
               </button>
             </motion.div>
           </motion.div>
-
         </motion.div>
       )}
 
       {fase !== 'repouso' && (
-        <div className={`hub-aberto${reduzir ? ' hub-aberto--simples' : ''}`} {...inerte(fase !== 'aberto')}>
+        <div
+          className={`hub-aberto${reduzir ? ' hub-aberto--simples' : ''}${pronto ? ' hub-aberto--pronto' : ''}`}
+          {...inerte(fase !== 'aberto')}
+        >
           {!reduzir && <Carta giroCima={giroCima} giroBaixo={giroBaixo} ergue={ergue} />}
           <div className="hub-folha hub-papel" />
 

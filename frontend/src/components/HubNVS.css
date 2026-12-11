@@ -841,3 +841,17 @@
     scale: none;
   }
 }
+
+/* ── Voltando de uma ferramenta: Hub já aberto, tudo no lugar ────────── */
+
+.hub-aberto--pronto .hub-folha {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  opacity: 1;
+}
+
+.hub-aberto--pronto .hub-cartao,
+.hub-aberto--pronto .hub-voltar {
+  opacity: 1;
+}

@@ -226,6 +226,12 @@ function App() {
   const paginaAntesDoVinculo = useRef<Pagina>('full-operacoes')
   // Porta de entrada: sempre o Hub NVS (PIN se não houver sessão, cartões se houver).
   const [escolhendoPlataforma, setEscolhendoPlataforma] = useState(true)
+  // Voltando de uma ferramenta, o Hub já abre nos 3 cartões (sem órbita nem desdobrar); página nova: repouso.
+  const [hubJaAberto, setHubJaAberto] = useState(false)
+  const voltarAoHub = () => {
+    setHubJaAberto(true)
+    setEscolhendoPlataforma(true)
+  }
   const [notaSelecionada, setNotaSelecionada] = useState<NotaFiscal | null>(null)
   const [produtosNota, setProdutosNota] = useState<ItemNota[]>([])
   const [loginLoading, setLoginLoading] = useState(false)
@@ -393,18 +399,19 @@ function App() {
   const trocarOperador = () => {
     fetch(`${API_BASE}/api/sessao/sair`, { method: 'POST' }).catch(() => {})
     salvarSessaoOperador(null)
-    setEscolhendoPlataforma(true)
+    voltarAoHub()
     setLoginErro('')
   }
 
   // 401 (não deveria mais acontecer: sem cookie a API trata como operador anônimo) → Hub em repouso.
   useEffect(() => {
-    const voltarAoHub = () => {
+    const sessaoCaiu = () => {
       salvarSessaoOperador(null)
+      setHubJaAberto(false)
       setEscolhendoPlataforma(true)
     }
-    window.addEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoHub)
-    return () => window.removeEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoHub)
+    window.addEventListener(EVENTO_SESSAO_EXPIRADA, sessaoCaiu)
+    return () => window.removeEventListener(EVENTO_SESSAO_EXPIRADA, sessaoCaiu)
   }, [])
 
   // Hub na tela: nomes dos operadores ativos (só vêm da API) para a escolha ao abrir uma ferramenta.
@@ -1667,7 +1674,7 @@ function App() {
       profileSubtitle={operadorSessao?.role === 'master' ? 'Master conectado' : 'Operador conectado'}
       onProfileClick={operadorSessao ? trocarOperador : undefined}
       syncTimeLabel={fmtHora(ultimaSincronizacao)}
-      onTrocarPlataforma={() => setEscolhendoPlataforma(true)}
+      onTrocarPlataforma={voltarAoHub}
       brandLogo={<img className="nvs-sidebar__brand-default" src="/assets/nvs-tech-logo.png" alt="NVS TECH" />}
     >
       {conteudo}
@@ -1675,12 +1682,20 @@ function App() {
   )
 
   if (escolhendoPlataforma) {
-    return <HubNVS entrando={loginLoading} erro={loginErro} operadores={operadoresHub} onAbrir={abrirDoHub} />
+    return (
+      <HubNVS
+        iniciarAberto={hubJaAberto}
+        entrando={loginLoading}
+        erro={loginErro}
+        operadores={operadoresHub}
+        onAbrir={abrirDoHub}
+      />
+    )
   }
 
   // Central de Devoluções: página própria em tela cheia, aberta pelo Hub.
   if (pagina === 'central-devolucoes') {
-    return <CentralDevolucoes onVoltar={() => setEscolhendoPlataforma(true)} />
+    return <CentralDevolucoes onVoltar={voltarAoHub} />
   }
 
   // O painel da Shopee é outro: gira em torno da saúde da conta, não do
