@@ -245,6 +245,8 @@ def _calcular_reserva_inbound(db, olist_produto_id, olist_sku, disponivel=None,
         for it in emb.itens:
             if restante is not None and restante <= 0:
                 break
+            if (it.nao_enviar or 0) == 1:
+                continue  # item marcado como não enviar não segura estoque
             if (it.baixa_aplicada or 0) != 0:
                 continue  # já deu baixa (1) ou está baixando (2) -> não aplica a regra
 

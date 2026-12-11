@@ -713,6 +713,26 @@ async def atualizar_estoque_olist(request: Request):
                 "error": "Produto não está vinculado à Olist"
             }, status_code=400)
 
+        # Trava contra subida repetida (auditoria I2): item que já subiu não sobe
+        # de novo sem `forcar`. Só alguns já enviados -> sobe só os pendentes.
+        forcar = data.get("forcar") is True
+        ids_grupo = item_ids if isinstance(item_ids, list) and item_ids else [item_id]
+        itens_do_grupo = db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids_grupo)).all()
+        ja_enviados = [i.id for i in itens_do_grupo if i.estoque_olist_atualizado_em]
+        if ja_enviados and not forcar:
+            if len(ja_enviados) >= len(itens_do_grupo):
+                return JSONResponse({
+                    "erro": "Esta NF já foi enviada para a Olist. Se precisa mesmo enviar de novo, confirme o reenvio.",
+                    "ja_enviados": ja_enviados,
+                }, status_code=409)
+            pesos_all = sum(_quantidade_item_para_olist(i) for i in itens_do_grupo)
+            pend = [i for i in itens_do_grupo if i.id not in ja_enviados]
+            pesos_pend = sum(_quantidade_item_para_olist(i) for i in pend)
+            quantidade = float(quantidade) * (pesos_pend / pesos_all) if pesos_all > 0 else 0
+            item_ids = [i.id for i in pend]
+        else:
+            ja_enviados = [] if forcar else ja_enviados
+
         agora = datetime.utcnow()
         modo_balanco = estoque_real is not None
         estoque_final_balanco = None
@@ -840,7 +860,8 @@ async def atualizar_estoque_olist(request: Request):
                 "estoque_final": estoque_final_balanco,
                 "reservado_full": reserva_full,
                 "reserva_detalhes": reserva_detalhes,
-                "itens_marcados": len(itens_grupo)
+                "itens_marcados": len(itens_grupo),
+                "ja_enviados": ja_enviados,
             })
         else:
             db.rollback()  # desfaz tb as reservas do inbound
@@ -1016,52 +1037,11 @@ async def olist_deletar_vinculo(request: Request):
         if not v:
             return JSONResponse({"error": "Vínculo não encontrado"}, status_code=404)
 
-        candidatos = db.query(ItemEstoque).filter(
-            ItemEstoque.olist_produto_id == str(v.olist_produto_id)
-        ).all()
-        itens_afetados = [
-            it for it in candidatos
-            if _item_combina_vinculo_memoria(it, v)
-        ]
-
-        quantidade_reverter = round(
-            sum(
-                float(
-                    it.quantidade_olist_enviada
-                    if it.quantidade_olist_enviada is not None
-                    else _quantidade_item_para_olist(it)
-                )
-                for it in itens_afetados
-                if it.estoque_olist_atualizado_em
-            ),
-            4,
-        )
-        if quantidade_reverter > 0:
-            sucesso = olist.atualizar_estoque(
-                v.olist_produto_id,
-                quantidade=quantidade_reverter,
-                tipo="S",
-                preco_unitario=float(v.olist_preco or 0),
-            )
-            if not sucesso:
-                db.rollback()
-                return JSONResponse({"error": "Falha ao reverter estoque na Olist"}, status_code=500)
-
-        itens_limpos = 0
-        for it in itens_afetados:
-            if it.olist_produto_id or it.estoque_olist_atualizado_em or (it.quantidade_olist_enviada or 0):
-                _limpar_vinculo_item(it)
-                itens_limpos += 1
-
+        # Só apaga a memória. Nunca mexe no estoque da Olist nem nos itens
+        # (limpar o item apagaria a trava de "já enviado"). Auditoria I9.
         db.delete(v)
         db.commit()
-        qtd_txt = str(int(quantidade_reverter)) if float(quantidade_reverter).is_integer() else str(quantidade_reverter)
-        mensagem = "Vínculo removido"
-        if quantidade_reverter > 0:
-            mensagem += f" e {qtd_txt} un foram retiradas da Olist"
-        if itens_limpos > 0:
-            mensagem += f" ({itens_limpos} item(ns) desvinculados)"
-        return JSONResponse({"sucesso": True, "mensagem": mensagem, "quantidade_revertida": quantidade_reverter, "itens_limpos": itens_limpos})
+        return JSONResponse({"sucesso": True, "mensagem": "Vínculo removido da memória (o estoque na Olist não foi alterado)"})
     except Exception as e:
         db.rollback()
         return JSONResponse({"error": str(e)}, status_code=500)
