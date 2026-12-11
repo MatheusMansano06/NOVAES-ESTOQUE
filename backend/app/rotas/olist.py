@@ -60,8 +60,7 @@ _conferencia_ncm_estado: Dict = {
 
 def _rodar_conferencia_ncm(termo: str, ncm_esperado: str, incluir_excluidos: bool) -> None:
     """Roda em thread separada — 1 request por produto (throttle 120/min da
-    Olist) travaria o único worker do app para todo o resto (mesmo problema
-    já corrigido na Lista de Compra: ver _rodar_lista_compra_parados)."""
+    Olist) travaria o único worker do app para todo o resto."""
     global _conferencia_ncm_estado
     try:
         ncm_esperado_digitos = re.sub(r"\D", "", ncm_esperado)

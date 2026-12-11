@@ -82,6 +82,7 @@ function vendasDoCanal(v: unknown): number | null {
   return null
 }
 
+const ordemCurva = (c?: string | null) => ({ A: 0, B: 1, C: 2 })[c as 'A' | 'B' | 'C'] ?? 3
 const tomDaCurva = (c?: string | null) => (c === 'A' ? 'info' : c === 'B' ? 'aviso' : 'neutro') as 'info' | 'aviso' | 'neutro'
 
 export function ListaCompraNova() {
@@ -124,9 +125,16 @@ export function ListaCompraNova() {
     carregar(false)
   }, [carregar])
 
-  const linhas = useMemo(() => dados?.linhas ?? [], [dados])
+  // Curva A→B→C e, dentro dela, maior faturamento primeiro — não depende da ordem em que o WMS manda.
+  const linhas = useMemo(
+    () =>
+      [...(dados?.linhas ?? [])].sort(
+        (a, b) => ordemCurva(a.curva) - ordemCurva(b.curva) || (num(b.fat_30d) ?? 0) - (num(a.fat_30d) ?? 0),
+      ),
+    [dados],
+  )
 
-  // Grupos na ordem em que a categoria aparece na lista do WMS (a do produto mais importante primeiro);
+  // Grupos na ordem do produto mais importante de cada categoria;
   // no seletor, ordem alfabética. "Sem categoria" sempre por último.
   const categoriasPorPrioridade = useMemo(() => {
     const ordem = [...new Set(linhas.map((l) => l.categoria || SEM_CATEGORIA))]
@@ -150,7 +158,7 @@ export function ListaCompraNova() {
 
   const visiveis = useMemo(() => (curva === 'todas' ? semCurva : semCurva.filter((l) => l.curva === curva)), [semCurva, curva])
 
-  // Dentro de cada grupo fica a ordem do WMS (curva A→C, faturamento).
+  // Dentro de cada grupo vale a ordem de `linhas` (curva A→C, faturamento).
   const grupos = useMemo(() => {
     const mapa = new Map<string, Linha[]>()
     for (const c of categoriasPorPrioridade) mapa.set(c, [])

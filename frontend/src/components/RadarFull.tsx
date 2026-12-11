@@ -211,7 +211,7 @@ export function RadarFull({ onVerListaCompra }: { onVerListaCompra?: () => void 
           {carregando ? 'Atualizando…' : '↻ Atualizar agora'}
         </button>
         {onVerListaCompra && (
-          <button onClick={onVerListaCompra} title="Ver a mesma inteligência em formato de lista (curva ABC + compra)" style={{ padding: '0.45rem 0.9rem', borderRadius: '8px', border: '1px solid #1a237e', background: '#fff', color: '#1a237e', fontWeight: 700, cursor: 'pointer' }}>
+          <button onClick={onVerListaCompra} title="Abrir a Lista de Compra" style={{ padding: '0.45rem 0.9rem', borderRadius: '8px', border: '1px solid #1a237e', background: '#fff', color: '#1a237e', fontWeight: 700, cursor: 'pointer' }}>
             📋 Ver Lista de Compra →
           </button>
         )}
