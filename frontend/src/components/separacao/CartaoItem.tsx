@@ -22,6 +22,8 @@ export function acaoPrincipalDe(s: Sep, it: ItemRevisao, aoConcluir: () => void,
   if (s.emEspera.ids[it.item_id]) return { rotulo: 'Voltar pra separação', executar: abrirEspera, carregando: s.emEspera.marcando === it.item_id, enter: false }
   if (it.full_pendente && !baixado) return { rotulo: 'Aguardando aprovação', desabilitada: true, enter: false }
   if (baixado) return { rotulo: 'Baixado na Olist', desabilitada: true, enter: false }
+  // 2 = outra aba/aparelho está escrevendo na Olist agora (trava do servidor).
+  if (it.baixa_aplicada === 2) return { rotulo: 'Baixando…', desabilitada: true, enter: false }
   if (!it.olist_encontrado) return { rotulo: 'Vincular na Olist', executar: () => s.vincular.abrir(it), enter: false }
   // Vai pro FULL sendo editado/salvo: nada de baixa até o número novo estar no item (a baixa usa it.quantidade_full).
   if (editandoFull || s.fullMudando(it)) return { rotulo: 'Salvando quantidade…', desabilitada: true, enter: false }
@@ -79,7 +81,7 @@ export function CartaoItem({ s, it, acao, onEmEspera, onFaltouPeca, onEditandoFu
   const vinculado = it.vinculado === 1 || !!it.olist_produto_id
   const kit = s.kit.estado(it)
   const ehKit = !!kit && typeof kit === 'object'
-  const podeBalancear = it.olist_encontrado && !semEstoque && !baixado && !emEspera && !(it.full_pendente && !baixado) && kit !== 'carregando' && !(kit === undefined && vinculado)
+  const podeBalancear = it.olist_encontrado && !semEstoque && !baixado && it.baixa_aplicada !== 2 && !emEspera && !(it.full_pendente && !baixado) && kit !== 'carregando' && !(kit === undefined && vinculado)
   const img = s.imagemDe(it)
   const selo = estado === 'pendente' && naoAchado ? { tom: 'aviso' as const, texto: 'Sem vínculo na Olist' } : SELO[estado]
   const qtdFull = Math.round(it.quantidade_full || 0)

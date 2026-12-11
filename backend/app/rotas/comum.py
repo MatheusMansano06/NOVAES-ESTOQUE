@@ -245,8 +245,8 @@ def _calcular_reserva_inbound(db, olist_produto_id, olist_sku, disponivel=None,
         for it in emb.itens:
             if restante is not None and restante <= 0:
                 break
-            if it.baixa_aplicada == 1:
-                continue  # já deu baixa -> não aplica a regra
+            if (it.baixa_aplicada or 0) != 0:
+                continue  # já deu baixa (1) ou está baixando (2) -> não aplica a regra
 
             casa = False
             if pid and it.olist_produto_id and str(it.olist_produto_id) == pid:
@@ -317,7 +317,7 @@ def _itens_full_reduzidos(db, olist_produto_id, olist_sku):
     saida = []
     for emb in db.query(EmbaleFU).filter(EmbaleFU.status != "encerrado").all():
         for it in emb.itens:
-            if it.baixa_aplicada == 1 or (it.nao_enviar or 0) == 1:
+            if (it.baixa_aplicada or 0) != 0 or (it.nao_enviar or 0) == 1:
                 continue
             casa = (pid and it.olist_produto_id and str(it.olist_produto_id) == pid) or \
                    (sku and it.sku_inbound and it.sku_inbound.strip().lower() == sku)
