@@ -3,6 +3,7 @@ import './App.css'
 import { ModalConferenciaProduto } from './components/ModalConferenciaProduto'
 import { GestaoFornecedores } from './components/GestaoFornecedores'
 import { GestaoInbound } from './components/GestaoInbound'
+import { SeparacaoFull } from './components/separacao/SeparacaoFull'
 import { HistoricoFull } from './components/HistoricoFull'
 import { DivergenciasFull } from './components/DivergenciasFull'
 import { AnunciosMercadoLivre } from './components/AnunciosMercadoLivre'
@@ -1645,13 +1646,14 @@ function App() {
   const abasTopo: AbaTopo[] = [
     { id: 'central-devolucoes', rotulo: 'Devoluções', ativa: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
     { id: 'notas-fiscais', rotulo: 'Entrada de Produtos', contador: notas.length, ativa: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
-    { id: 'full-operacoes', rotulo: 'Separação FULL', contador: inboundsAtivos.length + divergencias.length, ativa: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
+    { id: 'full-operacoes', rotulo: 'Separação FULL', contador: inboundsAtivos.length + divergencias.length, ativa: pagina === 'full-operacoes', onClick: () => { setAbaFull('separacao'); setPagina('full-operacoes') } },
   ]
 
   // Operador escolhido no Hub: entra identificado (sem PIN) e abre a ferramenta.
   const abrirDoHub = (destino: DestinoHub, operadorId: number) =>
     entrarComoOperador(operadorId, () => {
       setEscolhendoPlataforma(false)
+      if (destino === 'full-operacoes') setAbaFull('separacao')
       setPagina(destino)
     })
 
@@ -3879,8 +3881,11 @@ function App() {
 
   // ===== PÁGINA CONSOLIDADA OPERAÇÕES FULL =====
   if (pagina === 'full-operacoes') {
+    // Abre direto na separação; "Gerenciar" leva às abas de gestão (Task 5 troca por painel lateral).
+    if (abaFull === 'separacao') {
+      return renderComShell('Operações FULL', '', <SeparacaoFull divergencias={divergencias.length} onGerenciar={() => setAbaFull('inbound')} />)
+    }
     const titulos: Record<typeof abaFull, { titulo: string; descricao: string }> = {
-      separacao: { titulo: 'Lista de Separação', descricao: 'Separe produtos com balanço, baixa ou espera' },
       inbound: { titulo: 'Inbound FULL', descricao: 'Receba PDFs de inbound, revise o FULL e acompanhe baixas' },
       historico: { titulo: 'Histórico FULL', descricao: 'Itens em espera e alterações de quantidade que vai pro FULL' },
       divergencias: { titulo: 'Divergências', descricao: 'Itens com problemas que exigem ação imediata' },
@@ -3899,7 +3904,7 @@ function App() {
                 <p>{titulo.descricao}</p>
               </div>
               <button
-                onClick={() => setPagina('inicial')}
+                onClick={() => setAbaFull('separacao')}
                 style={{
                   padding: '0.6rem 1.2rem',
                   backgroundColor: '#f0f0f0',
@@ -3911,7 +3916,7 @@ function App() {
                   fontSize: '0.9rem'
                 }}
               >
-                ← Voltar
+                Voltar à separação
               </button>
             </div>
           </div>
@@ -3921,10 +3926,10 @@ function App() {
         <div style={{ borderBottom: '2px solid #e0e0e0', background: '#fafafa', padding: '0 1rem' }}>
           <div className="container" style={{ display: 'flex', gap: '2rem' }}>
             {[
-              { id: 'separacao' as const, label: '📦 Separação' },
-              { id: 'inbound' as const, label: '🚚 Inbound' },
-              { id: 'historico' as const, label: '📋 Histórico' },
-              { id: 'divergencias' as const, label: '⚠️ Divergências', badge: divergencias.length },
+              { id: 'separacao' as const, label: 'Separação' },
+              { id: 'inbound' as const, label: 'Inbound' },
+              { id: 'historico' as const, label: 'Histórico' },
+              { id: 'divergencias' as const, label: 'Divergências', badge: divergencias.length },
             ].map((aba) => (
               <button
                 key={aba.id}
@@ -3951,7 +3956,6 @@ function App() {
         </div>
 
         <main className="container main-content">
-          {abaFull === 'separacao' && <GestaoInbound modoSeparacao={true} />}
           {abaFull === 'inbound' && <GestaoInbound />}
           {abaFull === 'historico' && <HistoricoFull />}
           {abaFull === 'divergencias' && (
