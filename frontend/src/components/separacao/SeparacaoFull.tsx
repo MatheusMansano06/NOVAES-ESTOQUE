@@ -29,8 +29,15 @@ function venceLogo(d?: string | null): boolean {
 }
 
 /** Separação FULL: um item por vez. A lógica (e toda escrita na Olist) vem do useSeparacaoFull. */
-export function SeparacaoFull({ divergencias, onGerenciar }: { divergencias: number; onGerenciar: () => void }) {
+export function SeparacaoFull({ divergencias, onGerenciar, sinalRecarga = 0 }: { divergencias: number; onGerenciar: () => void; sinalRecarga?: number }) {
   const s = useSeparacaoFull({ manterRevisaoAberta: true })
+
+  // O painel Gerenciar pode ter subido/alterado inbounds: relê a lista ao fechá-lo (sem F5).
+  const recarregarRef = useRef(s.recarregarInbounds)
+  recarregarRef.current = s.recarregarInbounds
+  useEffect(() => {
+    if (sinalRecarga > 0) recarregarRef.current()
+  }, [sinalRecarga])
   const reduzir = useReducedMotion()
   const [folhaEspera, setFolhaEspera] = useState<number | null>(null)
   const [editandoFull, setEditandoFull] = useState(false)

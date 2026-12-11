@@ -2,10 +2,9 @@ import { type ReactNode, useState, useEffect, useRef } from 'react'
 import './App.css'
 import { ModalConferenciaProduto } from './components/ModalConferenciaProduto'
 import { GestaoFornecedores } from './components/GestaoFornecedores'
-import { GestaoInbound } from './components/GestaoInbound'
 import { SeparacaoFull } from './components/separacao/SeparacaoFull'
-import { HistoricoFull } from './components/HistoricoFull'
-import { DivergenciasFull } from './components/DivergenciasFull'
+import { GerenciarFull } from './components/separacao/GerenciarFull'
+import { DivergenciasPainel } from './components/DivergenciasPainel'
 import { AnunciosMercadoLivre } from './components/AnunciosMercadoLivre'
 import { Garimpador } from './components/Garimpador'
 import { GestaoOperadores } from './components/GestaoOperadores'
@@ -332,7 +331,8 @@ function App() {
   const [ultimaSincronizacao, setUltimaSincronizacao] = useState<string | null>(null)
   const [mlStatus, setMlStatus] = useState<MlStatus | null>(null)
   const [olistStatus, setOlistStatus] = useState<OlistStatus | null>(null)
-  const [abaFull, setAbaFull] = useState<'separacao' | 'inbound' | 'historico' | 'divergencias'>('separacao')
+  const [gerenciarAberto, setGerenciarAberto] = useState(false)
+  const [sinalGerenciar, setSinalGerenciar] = useState(0)
   // Anúncios pausados sem estoque no Mercado Livre (carrossel no dashboard)
   const [anunciosPausadosSemEstoque, setAnunciosPausadosSemEstoque] = useState<Array<{
     id: string
@@ -1646,14 +1646,14 @@ function App() {
   const abasTopo: AbaTopo[] = [
     { id: 'central-devolucoes', rotulo: 'Devoluções', ativa: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
     { id: 'notas-fiscais', rotulo: 'Entrada de Produtos', contador: notas.length, ativa: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
-    { id: 'full-operacoes', rotulo: 'Separação FULL', contador: inboundsAtivos.length + divergencias.length, ativa: pagina === 'full-operacoes', onClick: () => { setAbaFull('separacao'); setPagina('full-operacoes') } },
+    { id: 'full-operacoes', rotulo: 'Separação FULL', contador: inboundsAtivos.length + divergencias.length, ativa: pagina === 'full-operacoes', onClick: () => { setGerenciarAberto(false); setPagina('full-operacoes') } },
   ]
 
   // Operador escolhido no Hub: entra identificado (sem PIN) e abre a ferramenta.
   const abrirDoHub = (destino: DestinoHub, operadorId: number) =>
     entrarComoOperador(operadorId, () => {
       setEscolhendoPlataforma(false)
-      if (destino === 'full-operacoes') setAbaFull('separacao')
+      if (destino === 'full-operacoes') setGerenciarAberto(false)
       setPagina(destino)
     })
 
@@ -3881,170 +3881,29 @@ function App() {
 
   // ===== PÁGINA CONSOLIDADA OPERAÇÕES FULL =====
   if (pagina === 'full-operacoes') {
-    // Abre direto na separação; "Gerenciar" leva às abas de gestão (Task 5 troca por painel lateral).
-    if (abaFull === 'separacao') {
-      return renderComShell('Operações FULL', '', <SeparacaoFull divergencias={divergencias.length} onGerenciar={() => setAbaFull('inbound')} />)
-    }
-    const titulos: Record<typeof abaFull, { titulo: string; descricao: string }> = {
-      inbound: { titulo: 'Inbound FULL', descricao: 'Receba PDFs de inbound, revise o FULL e acompanhe baixas' },
-      historico: { titulo: 'Histórico FULL', descricao: 'Itens em espera e alterações de quantidade que vai pro FULL' },
-      divergencias: { titulo: 'Divergências', descricao: 'Itens com problemas que exigem ação imediata' },
-    }
-    const titulo = titulos[abaFull]
-
-    return renderComShell(
-      'Operações FULL',
-      'Gerencie inbounds, separação, histórico e divergências em um único lugar',
-      <div className="app">
-        <header className="header">
-          <div className="container">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <h1>{titulo.titulo}</h1>
-                <p>{titulo.descricao}</p>
-              </div>
-              <button
-                onClick={() => setAbaFull('separacao')}
-                style={{
-                  padding: '0.6rem 1.2rem',
-                  backgroundColor: '#f0f0f0',
-                  color: '#1a1a1a',
-                  border: '1px solid #ddd',
-                  borderRadius: '4px',
-                  cursor: 'pointer',
-                  fontWeight: 'bold',
-                  fontSize: '0.9rem'
-                }}
-              >
-                Voltar à separação
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* Abas de navegação */}
-        <div style={{ borderBottom: '2px solid #e0e0e0', background: '#fafafa', padding: '0 1rem' }}>
-          <div className="container" style={{ display: 'flex', gap: '2rem' }}>
-            {[
-              { id: 'separacao' as const, label: 'Separação' },
-              { id: 'inbound' as const, label: 'Inbound' },
-              { id: 'historico' as const, label: 'Histórico' },
-              { id: 'divergencias' as const, label: 'Divergências', badge: divergencias.length },
-            ].map((aba) => (
-              <button
-                key={aba.id}
-                onClick={() => setAbaFull(aba.id)}
-                style={{
-                  padding: '1rem 0',
-                  border: 'none',
-                  background: 'none',
-                  borderBottom: abaFull === aba.id ? '3px solid #1a237e' : '3px solid transparent',
-                  fontWeight: abaFull === aba.id ? 700 : 600,
-                  color: abaFull === aba.id ? '#1a237e' : '#666',
-                  cursor: 'pointer',
-                  fontSize: '0.95rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.5rem',
-                }}
-              >
-                {aba.label}
-                {aba.badge ? <span style={{ background: '#ff5252', color: '#fff', borderRadius: '999px', padding: '0.15rem 0.5rem', fontSize: '0.75rem', fontWeight: 700 }}>{aba.badge}</span> : null}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <main className="container main-content">
-          {abaFull === 'inbound' && <GestaoInbound />}
-          {abaFull === 'historico' && <HistoricoFull />}
-          {abaFull === 'divergencias' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <DivergenciasFull onResolver={() => setAbaFull('historico')} />
-              {divergencias.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '1rem', color: '#999' }}>
-                  <p>Nenhuma divergência de nota fiscal.</p>
-                </div>
-              ) : (
-                divergencias.map(div => (
-                  <div key={div.item_id} style={{ padding: '1.5rem', border: '1px solid #ffb3ba', borderRadius: '8px', background: '#fff5f6' }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '1rem', marginBottom: '0.9rem' }}>
-                      <div>
-                        <div style={{ fontWeight: 700, color: '#c62828', fontSize: '0.95rem' }}>
-                          {div.produto} ({div.codigo})
-                        </div>
-                        <div style={{ color: '#666', fontSize: '0.85rem', marginTop: '0.3rem' }}>
-                          NF {div.numero_nf}/{div.serie} de {div.fornecedor}
-                        </div>
-                      </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '0.75rem', color: '#999' }}>{div.tipo_divergencia}</div>
-                        <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#c62828' }}>{div.data_registro}</div>
-                      </div>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '0.9rem', fontSize: '0.85rem' }}>
-                      <div>
-                        NF: <strong>{Math.round(div.quantidade_nf)}</strong> un
-                      </div>
-                      <div>
-                        Confirmado: <strong>{Math.round(div.quantidade_confirmada)}</strong> un
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <button
-                        onClick={() => resolverDivergenciaItem(div.item_id)}
-                        style={{
-                          padding: '0.5rem 1rem',
-                          background: '#4caf50',
-                          color: '#fff',
-                          border: 'none',
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                          fontSize: '0.8rem',
-                          fontWeight: 600,
-                        }}
-                      >
-                        ✓ Resolver
-                      </button>
-                      <button
-                        onClick={() => deletarDivergenciaItem(div.item_id)}
-                        style={{
-                          padding: '0.5rem 1rem',
-                          background: '#f44336',
-                          color: '#fff',
-                          border: 'none',
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                          fontSize: '0.8rem',
-                          fontWeight: 600,
-                        }}
-                      >
-                        🗑️ Deletar
-                      </button>
-                      <button
-                        onClick={() => vincularDivergenciaOlist(div)}
-                        style={{
-                          padding: '0.5rem 1rem',
-                          background: '#007acc',
-                          color: '#fff',
-                          border: 'none',
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                          fontSize: '0.8rem',
-                          fontWeight: 600,
-                        }}
-                      >
-                        🔗 Vincular Olist
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
+    return renderComShell('Operações FULL', '', (
+      <>
+        <SeparacaoFull
+          divergencias={divergencias.length}
+          onGerenciar={() => setGerenciarAberto(true)}
+          sinalRecarga={sinalGerenciar}
+        />
+        <GerenciarFull
+          aberto={gerenciarAberto}
+          onFechar={() => { setGerenciarAberto(false); setSinalGerenciar((n) => n + 1) }}
+          qtdDivergencias={divergencias.length}
+          divergencias={(irParaHistorico) => (
+            <DivergenciasPainel
+              divergencias={divergencias}
+              onResolverFull={irParaHistorico}
+              onResolver={resolverDivergenciaItem}
+              onDeletar={deletarDivergenciaItem}
+              onVincular={vincularDivergenciaOlist}
+            />
           )}
-        </main>
-      </div>
-    )
+        />
+      </>
+    ))
   }
 
   if (pagina === 'operadores' && operadorSessao?.role === 'master') {
