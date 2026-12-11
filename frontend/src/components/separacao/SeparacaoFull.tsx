@@ -33,6 +33,7 @@ export function SeparacaoFull({ divergencias, onGerenciar }: { divergencias: num
   const s = useSeparacaoFull({ manterRevisaoAberta: true })
   const reduzir = useReducedMotion()
   const [folhaEspera, setFolhaEspera] = useState<number | null>(null)
+  const [editandoFull, setEditandoFull] = useState(false)
 
   // Abre sozinho o inbound que vence primeiro (uma vez; depois o operador escolhe no seletor).
   const autoAberto = useRef(false)
@@ -63,7 +64,7 @@ export function SeparacaoFull({ divergencias, onGerenciar }: { divergencias: num
   const proximoRef = useRef(s.proximo)
   proximoRef.current = s.proximo
   const acao = it
-    ? acaoPrincipalDe(s, it, () => { if (itemAtual.current === it.item_id) proximoRef.current() }, () => setFolhaEspera(it.item_id))
+    ? acaoPrincipalDe(s, it, () => { if (itemAtual.current === it.item_id) proximoRef.current() }, () => setFolhaEspera(it.item_id), editandoFull)
     : null
 
   const folhaAberta = folhaEspera !== null || !!s.balanco.item || !!s.balanco.kit || !!s.vincular.item
@@ -219,6 +220,7 @@ export function SeparacaoFull({ divergencias, onGerenciar }: { divergencias: num
               it={it}
               acao={acao}
               onEmEspera={() => setFolhaEspera(it.item_id)}
+              onEditandoFull={setEditandoFull}
               onFaltouPeca={() => {
                 const kit = s.kit.estado(it)
                 if (kit && typeof kit === 'object') s.balanco.abrirKit(it, kit)

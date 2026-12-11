@@ -43,6 +43,8 @@ export function useSeparacaoFull({ modoSeparacao = true, sincronizarLista = true
   const [itensBaixados, setItensBaixados] = useState<Record<number, number>>({})
   const [quantidadesFull, setQuantidadesFull] = useState<Record<number, string>>({})
   const [salvandoQuantidadeId, setSalvandoQuantidadeId] = useState<number | null>(null)
+  // Itens com mudança do Vai pro FULL ainda não refletida (declarar qtd + releitura em voo).
+  const [fullAtualizando, setFullAtualizando] = useState<Record<number, boolean>>({})
   // Histórico de alterações da quantidade do FULL
   const [historicoFull, setHistoricoFull] = useState<any[]>([])
   const [mostrarHistorico, setMostrarHistorico] = useState(false)
@@ -844,15 +846,26 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
     const qtd = (bruto !== undefined && bruto !== '')
       ? Math.max(0, Math.round(Number(bruto) || 0))
       : Math.round(it.quantidade_full || 0)
+    const liberar = () => setFullAtualizando((p) => { const n = { ...p }; delete n[it.item_id]; return n })
     setMarcandoEmEspera(it.item_id)
+    // Trava a baixa deste item até a releitura chegar (senão a baixa sairia com o FULL antigo).
+    setFullAtualizando((p) => ({ ...p, [it.item_id]: true }))
     try {
-      await api.post(`/embaldes/${embaleId}/itens/${it.item_id}/quantidade-full`, { quantidade_full: qtd })
+      const r = await api.post(`/embaldes/${embaleId}/itens/${it.item_id}/quantidade-full`, { quantidade_full: qtd })
+      // Aplicou de fato (não virou pedido ao administrador): o cartão já mostra a qtd nova.
+      if (r.data?.pendente === undefined) {
+        const novo: ItemRevisao | undefined = r.data?.snapshot
+        setRevisao((prev) => prev && prev.embale_id === embaleId
+          ? { ...prev, itens: prev.itens.map((x) => (x.item_id === it.item_id ? (novo ? { ...x, ...novo } : { ...x, quantidade_full: qtd }) : x)) }
+          : prev)
+      }
       await api.post(`/embaldes/${embaleId}/itens/${it.item_id}/em-espera`, { em_espera: 0 })
       setItensEmEspera((prev) => ({ ...prev, [it.item_id]: false }))
-      // Relê em segundo plano (a revisão pode demorar): a folha fecha já.
-      void recarregarAposAcao(embaleId, it.item_id)
+      // Relê em segundo plano (a revisão pode demorar): a folha fecha já; a baixa fica travada até lá.
+      void recarregarAposAcao(embaleId, it.item_id).finally(liberar)
       return true
     } catch (e: any) {
+      liberar()
       setMessage('Erro ao voltar pra separação: ' + (e.response?.data?.erro || String(e)), 'erro')
       return false
     } finally {
@@ -872,6 +885,8 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
     baixar: baixarItem, baixando: baixandoItemId !== null || baixandoKit,
     confirmandoBaixa, confirmarBaixa,
     salvarQtdFull,
+    /** Vai pro FULL do item ainda mudando (salvando, ou declarar + releitura): baixa travada. */
+    fullMudando: (it: ItemRevisao) => salvandoQuantidadeId === it.item_id || !!fullAtualizando[it.item_id],
     emEspera: {
       ids: itensEmEspera,
       marcando: marcandoEmEspera,

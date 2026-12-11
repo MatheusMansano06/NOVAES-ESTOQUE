@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Botao, Cartao, Selo } from '../../ui/primitivos'
 import { Icone } from '../../ui/icones'
 import type { SeparacaoFull as Sep } from './useSeparacaoFull'
@@ -16,12 +16,14 @@ export interface AcaoPrincipal {
 const jaBaixado = (s: Sep, it: ItemRevisao) => it.baixa_aplicada === 1 || !!s.itensBaixados[it.item_id]
 
 /** Ação principal do item — a mesma usada pelo botão e pelo Enter. */
-export function acaoPrincipalDe(s: Sep, it: ItemRevisao, aoConcluir: () => void, abrirEspera: () => void): AcaoPrincipal {
+export function acaoPrincipalDe(s: Sep, it: ItemRevisao, aoConcluir: () => void, abrirEspera: () => void, editandoFull = false): AcaoPrincipal {
   const baixado = jaBaixado(s, it)
   if (s.emEspera.ids[it.item_id]) return { rotulo: 'Voltar pra separação', executar: abrirEspera, carregando: s.emEspera.marcando === it.item_id, enter: false }
   if (it.full_pendente && !baixado) return { rotulo: 'Aguardando aprovação', desabilitada: true, enter: false }
   if (baixado) return { rotulo: 'Baixado na Olist', desabilitada: true, enter: false }
   if (!it.olist_encontrado) return { rotulo: 'Vincular na Olist', executar: () => s.vincular.abrir(it), enter: false }
+  // Vai pro FULL sendo editado/salvo: nada de baixa até o número novo estar no item (a baixa usa it.quantidade_full).
+  if (editandoFull || s.fullMudando(it)) return { rotulo: 'Salvando quantidade…', desabilitada: true, enter: false }
   const kit = s.kit.estado(it)
   const vinculado = it.vinculado === 1 || !!it.olist_produto_id
   // Ainda não se sabe se é kit: não oferece a baixa normal (evita baixar o kit direto).
@@ -54,14 +56,20 @@ const SELO: Record<EstadoItem, { tom: 'neutro' | 'sucesso' | 'aviso' | 'erro' | 
   qtd_alterada: { tom: 'info', texto: 'Qtd FULL alterada' },
 }
 
-export function CartaoItem({ s, it, acao, onEmEspera, onFaltouPeca }: {
+export function CartaoItem({ s, it, acao, onEmEspera, onFaltouPeca, onEditandoFull }: {
   s: Sep
   it: ItemRevisao
   acao: AcaoPrincipal
   onEmEspera: () => void
   onFaltouPeca: () => void
+  /** Avisa a tela que o campo do Vai pro FULL está aberto (trava a ação principal e o Enter). */
+  onEditandoFull: (ativo: boolean) => void
 }) {
   const [editando, setEditando] = useState<string | null>(null)
+  const cancelarEdicao = useRef(false)
+  const abertoEdicao = editando !== null
+  useEffect(() => { onEditandoFull(abertoEdicao) }, [abertoEdicao]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onEditandoFull(false), []) // eslint-disable-line react-hooks/exhaustive-deps
   const estado = s.estadoItem(it)
   const baixado = jaBaixado(s, it)
   const emEspera = !!s.emEspera.ids[it.item_id]
@@ -76,8 +84,10 @@ export function CartaoItem({ s, it, acao, onEmEspera, onFaltouPeca }: {
   const qtdFull = Math.round(it.quantidade_full || 0)
   const salvando = s.salvandoQuantidadeId === it.item_id
 
+  // Salva só no blur (Enter faz blur): um caminho só, sem POST duplo quando o campo some.
   const salvarEdicao = async () => {
     if (editando === null) return
+    if (cancelarEdicao.current) { cancelarEdicao.current = false; setEditando(null); return }
     const txt = editando.trim()
     setEditando(null)
     const n = Number(txt)
@@ -121,8 +131,8 @@ export function CartaoItem({ s, it, acao, onEmEspera, onFaltouPeca }: {
                 onChange={(e) => setEditando(e.target.value)}
                 onBlur={salvarEdicao}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') { e.preventDefault(); salvarEdicao() }
-                  if (e.key === 'Escape') { e.preventDefault(); setEditando(null) }
+                  if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur() }
+                  if (e.key === 'Escape') { e.preventDefault(); cancelarEdicao.current = true; e.currentTarget.blur() }
                 }}
               />
             ) : (
