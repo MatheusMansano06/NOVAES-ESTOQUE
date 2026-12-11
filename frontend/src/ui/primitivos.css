@@ -1,0 +1,184 @@
+.nvs-botao {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nvs-esp-2);
+  min-height: 40px;
+  padding: 0 var(--nvs-esp-4);
+  border: 1px solid transparent;
+  border-radius: var(--nvs-raio-m);
+  font: 600 var(--nvs-fs-m) var(--nvs-fonte);
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+.nvs-botao:focus-visible,
+.nvs-abas__aba:focus-visible {
+  outline: none;
+  box-shadow: var(--nvs-anel);
+}
+.nvs-botao:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.nvs-botao:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.nvs-botao[aria-busy='true'] {
+  cursor: progress;
+}
+.nvs-botao--primario {
+  background: var(--nvs-azul);
+  color: #fff;
+  box-shadow: var(--nvs-sombra-1);
+}
+.nvs-botao--primario:hover:not(:disabled) {
+  background: #0849cc;
+}
+.nvs-botao--secundario {
+  background: var(--nvs-superficie);
+  color: var(--nvs-texto);
+  border-color: var(--nvs-linha);
+  box-shadow: var(--nvs-sombra-1);
+}
+.nvs-botao--secundario:hover:not(:disabled) {
+  background: var(--nvs-fundo);
+}
+.nvs-botao--texto {
+  background: transparent;
+  color: var(--nvs-azul);
+  padding: 0 var(--nvs-esp-3);
+}
+.nvs-botao--texto:hover:not(:disabled) {
+  background: var(--nvs-azul-suave);
+}
+.nvs-botao__spin {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: nvs-giro 0.7s linear infinite;
+}
+@keyframes nvs-giro {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.nvs-abas {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: rgba(29, 29, 31, 0.07);
+  border-radius: var(--nvs-raio-m);
+}
+.nvs-abas__aba {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nvs-esp-2);
+  min-height: 34px;
+  padding: 0 var(--nvs-esp-3);
+  border: 0;
+  border-radius: var(--nvs-raio-s);
+  background: transparent;
+  color: var(--nvs-texto-2);
+  font: 600 var(--nvs-fs-p) var(--nvs-fonte);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.nvs-abas__aba[aria-selected='true'] {
+  background: var(--nvs-superficie);
+  color: var(--nvs-texto);
+  box-shadow: var(--nvs-sombra-1);
+}
+.nvs-abas__cont {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: var(--nvs-raio-pilula);
+  background: var(--nvs-azul-suave);
+  color: var(--nvs-azul);
+  font-size: 11px;
+  text-align: center;
+}
+
+.nvs-cartao {
+  background: var(--nvs-papel);
+  border: 1px solid var(--nvs-linha);
+  border-radius: var(--nvs-raio-g);
+  box-shadow: var(--nvs-sombra-2);
+  color: var(--nvs-texto);
+  font-family: var(--nvs-fonte);
+}
+
+.nvs-selo {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: var(--nvs-raio-pilula);
+  font: 600 12px var(--nvs-fonte);
+  white-space: nowrap;
+}
+.nvs-selo--neutro {
+  background: rgba(29, 29, 31, 0.08);
+  color: var(--nvs-texto-2);
+}
+.nvs-selo--sucesso {
+  background: var(--nvs-sucesso-bg);
+  color: var(--nvs-sucesso);
+}
+.nvs-selo--aviso {
+  background: var(--nvs-aviso-bg);
+  color: var(--nvs-aviso);
+}
+.nvs-selo--erro {
+  background: var(--nvs-erro-bg);
+  color: var(--nvs-erro);
+}
+.nvs-selo--info {
+  background: var(--nvs-azul-suave);
+  color: var(--nvs-azul);
+}
+
+.nvs-vazio {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--nvs-esp-2);
+  padding: var(--nvs-esp-6) var(--nvs-esp-4);
+  text-align: center;
+  color: var(--nvs-texto-2);
+  font-family: var(--nvs-fonte);
+}
+.nvs-vazio__icone {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 23%;
+  background: var(--nvs-superficie);
+  box-shadow: var(--nvs-sombra-2);
+  color: var(--nvs-azul);
+}
+.nvs-vazio__titulo {
+  margin: var(--nvs-esp-2) 0 0;
+  font: 600 var(--nvs-fs-g) var(--nvs-fonte);
+  color: var(--nvs-texto);
+}
+.nvs-vazio__texto {
+  margin: 0 0 var(--nvs-esp-2);
+  max-width: 36ch;
+  font-size: var(--nvs-fs-m);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nvs-botao,
+  .nvs-abas__aba {
+    transition: none;
+  }
+  .nvs-botao:active:not(:disabled) {
+    transform: none;
+  }
+  .nvs-botao__spin {
+    animation-duration: 2s;
+  }
+}
