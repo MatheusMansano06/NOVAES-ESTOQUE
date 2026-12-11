@@ -9,7 +9,7 @@ import { LogoPlataforma } from "../../shared/LogoPlataforma";
 import { usarDados } from "../../shared/usarDados";
 
 interface Dinheiro {
-  frete_reverso: number; frete_cobrado?: number; frete_em_mediacao?: number; perda_bancada?: number; perda_motivo?: number; recuperado: number;
+  frete_reverso: number; frete_cobrado?: number; frete_em_mediacao?: number; perda_bancada?: number; perda_motivo?: number; perda_sem_retorno?: number; recuperado: number;
   /** custo_total = sem a garantia; custo_com_garantia = inclui o produto que vai para a garantia do fornecedor. */
   custo_total: number; custo_com_garantia?: number; perda_garantia?: number; prejuizo_liquido: number; taxa_recuperacao: number; sem_custo: number;
 }
@@ -40,6 +40,8 @@ interface Mes {
   frete_ml: { cobrado: number; estornado: number; liquido: number };
   frete_shopee: number; frete_tiktok?: number; taxa_devolucao_facil?: number; quebrado_bancada: number; quebrado_motivo: number; sem_custo: number; total: number;
   garantia?: number; total_com_garantia?: number; // mês fechado antes da garantia não tem
+  quebrado_sem_retorno?: number;
+  a_cobrar?: { plataforma: Plataforma; pedido: string; aberta_em: string; motivo: string; reembolso: number | null; custo: number | null }[];
 
   devolucoes: Record<Plataforma, number>;
 }
@@ -64,6 +66,7 @@ const LINHAS_MES: [string, (m: Mes) => number, string?][] = [
   ["Tarifa e frete retidos TikTok", (m) => m.frete_tiktok ?? 0],
   ["Quebrado, conferido na bancada", (m) => m.quebrado_bancada],
   ["Quebrado, estimado pelo motivo", (m) => m.quebrado_motivo],
+  ["Produto que não voltou (reembolso sem devolução e extravio)", (m) => m.quebrado_sem_retorno ?? 0],
   ["Produto em garantia (volta do fornecedor)", (m) => m.garantia ?? 0],
   ["Total com garantia", (m) => m.total_com_garantia ?? m.total, "sub-total"],
   ["Total sem garantia", (m) => m.total, "total-linha"],
@@ -180,6 +183,32 @@ export function BiPage({ nav }: { nav: Navegacao }) {
                 {m.sem_custo > 0 && ` · ${m.sem_custo} sem custo`}</td>)}</tr>
           </tbody>
         </table>
+        {mensal?.meses.filter((m) => m.a_cobrar?.length).map((m) => {
+          const lista = m.a_cobrar ?? [];
+          const soma = (f: (c: (typeof lista)[number]) => number | null) => lista.reduce((t, c) => t + (f(c) ?? 0), 0);
+          return (
+            <details key={m.fatura} className="aviso">
+              <summary>
+                <strong>A cobrar da plataforma · fatura {NOME_MES[Number(m.fatura.slice(5, 7)) - 1]}/{m.fatura.slice(2, 4)}:</strong>{" "}
+                {lista.length} pedidos extraviados sem indenização · produto {reais(soma((c) => c.custo))} · reembolsado ao comprador {reais(soma((c) => c.reembolso))}
+                {PLATAFORMAS.map((p) => {
+                  const n = lista.filter((c) => c.plataforma === p).length;
+                  return n ? ` · ${PLATAFORMA[p]} ${n}` : "";
+                })}
+              </summary>
+              <table className="tabela compacta">
+                <thead><tr><th scope="col">Plataforma</th><th scope="col">Pedido</th><th scope="col">Aberta</th><th scope="col">Motivo</th>
+                  <th scope="col" className="num">Reembolso</th><th scope="col" className="num">Custo do produto</th></tr></thead>
+                <tbody>
+                  {lista.map((c) => (
+                    <tr key={`${c.plataforma}-${c.pedido}`}><td>{PLATAFORMA[c.plataforma]}</td><td>{c.pedido}</td><td>{diaMes(c.aberta_em)}</td>
+                      <td>{c.motivo}</td><td className="num">{reais(c.reembolso ?? 0)}</td><td className="num">{c.custo == null ? "sem custo" : reais(c.custo)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          );
+        })}
       </section>
 
       <section className="cartao">
@@ -366,6 +395,7 @@ export function BiPage({ nav }: { nav: Navegacao }) {
               ["Frete em mediação (cobra se perder)", "frete_em_mediacao"],
               ["Mercadoria quebrada, conferida na bancada", "perda_bancada"],
               ["Mercadoria quebrada, pelo motivo da devolução", "perda_motivo"],
+              ["Produto que não voltou (reembolso sem devolução e extravio)", "perda_sem_retorno"],
               ["Produto em garantia (fora do custo, volta do fornecedor)", "perda_garantia"],
               ["Recuperado em mediações", "recuperado"],
               ["Prejuízo líquido", "prejuizo_liquido"],

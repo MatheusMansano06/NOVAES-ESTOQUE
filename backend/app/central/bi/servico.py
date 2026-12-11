@@ -10,6 +10,8 @@ from app.central.mercado_livre import catalogo
 from app.central.operacao.servico import a_caminho_por_plataforma, linhas
 
 DECLARADO_QUEBRADO = {"danificado", "defeito"}  # motivo da devolução que já diz que o produto chegou quebrado
+# Reembolso sem o produto voltar que a NOVAES deveria cobrar da plataforma: extravio na logística dela.
+A_COBRAR = {"tiktok": {"package_lost"}, "shopee": {"NOT_RECEIPT", "SUSPICIOUS_PARCEL"}}
 # Cada linha da tabela de mercadoria quebrada: (origem, tipo, nome). Tipo = classe da conferência ou motivo da devolução.
 SEGMENTOS = (
     ("bancada", "B", "Conferido na bancada: avariado, sem condição de venda"),
@@ -53,7 +55,20 @@ def perda(linha: dict) -> tuple[str | None, float | None]:
         return ("bancada", _perda_bancada(linha)) if conf["classe"] != "A" else (None, 0.0)
     if linha["motivo"] in DECLARADO_QUEBRADO and linha["etapa"] != "cancelada":
         return "motivo", _cmv(linha)
+    if (linha["plataforma"] in ("shopee", "tiktok") and linha["destino"] == "sem_retorno"
+            and linha["etapa"] not in ("cancelada", "solicitada")):
+        # Reembolsou o comprador e o produto não volta (reembolso sem devolução, extravio): perde o produto, menos o que
+        # a plataforma pagou no pedido (Shopee às vezes indeniza o extravio). O ML cobre o low_cost dele (applied_coverage).
+        cmv = _cmv(linha)
+        pago = max(0.0, linha.get("repasse_plataforma") or 0.0)
+        return "sem_retorno", None if cmv is None else round(max(0.0, cmv - pago), 2)
     return None, 0.0
+
+
+def a_cobrar(linha: dict) -> bool:
+    """Extravio que a plataforma não indenizou: a NOVAES não controla a entrega, então isso é para cobrar dela."""
+    return (linha["motivo_plataforma"] in A_COBRAR.get(linha["plataforma"], ())
+            and perda(linha)[0] == "sem_retorno" and (linha.get("repasse_plataforma") or 0) <= 0)
 
 
 def _perda_bancada(linha: dict) -> float | None:
@@ -157,7 +172,7 @@ def quebrados_lista(dias: int = 30, fatura: str | None = None) -> dict:
         if not ini <= l["aberta_em"].date() <= fim:
             continue
         origem, valor = perda(l)
-        if not origem:
+        if origem not in ("bancada", "motivo"):
             continue
         saida.append({"id": l["id"], "plataforma": l["plataforma"], "pedido": l["pedido"], "origem": origem, "motivo": l["motivo"],
                       "valor": valor, "aberta_em": l["aberta_em"].isoformat(),
@@ -197,7 +212,7 @@ def _dinheiro(ls: list[dict]) -> dict:
         d["perda_garantia"] += _em_garantia(l)
         d["recuperado"] += _recuperado(l)
     # frete de mediação ganha não é pago: fica fora do custo (e fora do recuperado, senão desconta duas vezes)
-    bruto = d["frete_reverso"] + d["perda_bancada"] + d["perda_motivo"]
+    bruto = d["frete_reverso"] + d["perda_bancada"] + d["perda_motivo"] + d["perda_sem_retorno"]
     custo = bruto - d["frete_estornado"]
     # custo_total = sem a garantia (o fornecedor devolve); custo_com_garantia = o que saiu antes de levar para a garantia
     return {**{k: round(v, 2) for k, v in d.items()}, "custo_total": round(custo, 2),
@@ -218,7 +233,7 @@ def quebrados(ls: list[dict]) -> dict:
     celulas: dict = defaultdict(lambda: defaultdict(lambda: {"quantidade": 0, "valor": 0.0, "sem_custo": 0}))
     for l in ls:
         origem, valor = perda(l)
-        if not origem:
+        if origem not in ("bancada", "motivo"):
             continue
         tipo = l["conferencia"]["classe"] if origem == "bancada" else l["motivo"]
         c = celulas[(origem, tipo)][l["plataforma"]]
@@ -385,6 +400,7 @@ def _calcular_mes(chave: str, todas: list[dict], faturas: dict) -> dict:
     valores = defaultdict(float)
     sem_custo = 0
     pedidos_contados = set()
+    cobrar = []
     for l in do_ciclo:
         # ML vem da fatura; estas, do repasse do pedido. O repasse é do pedido: duas devoluções do mesmo pedido
         # (uma cancelada, outra aceita) carregam o mesmo valor e só contam uma vez.
@@ -396,17 +412,22 @@ def _calcular_mes(chave: str, todas: list[dict], faturas: dict) -> dict:
             sem_custo += 1
         elif origem:
             valores[f"quebrado_{origem}"] += valor
+        if a_cobrar(l):
+            cobrar.append({"plataforma": l["plataforma"], "pedido": l["pedido"], "aberta_em": l["aberta_em"].date().isoformat(),
+                           "motivo": l["motivo_plataforma"], "reembolso": l["valor_reembolso"], "custo": valor})
         valores["garantia"] += _em_garantia(l)
     ml = faturas.get(chave, {"cobrado": 0.0, "estornado": 0.0, "liquido": 0.0, "por_tipo": []})
     df = devolucao_facil.taxa(ini, fim)
     taxa_df = (df or {}).get("taxa_total") or 0.0
     total = (ml["liquido"] + taxa_df + valores["frete_shopee"] + valores["frete_tiktok"]
-             + valores["quebrado_bancada"] + valores["quebrado_motivo"])
+             + valores["quebrado_bancada"] + valores["quebrado_motivo"] + valores["quebrado_sem_retorno"])
     return {
         "fatura": chave, "inicio": ini.isoformat(), "fim": fim.isoformat(), "aberto": fim >= _agora().date(),
         "frete_ml": ml, "fatura_lida": chave in faturas,
         "devolucao_facil": df, "taxa_devolucao_facil": round(taxa_df, 2),
-        **{k: round(valores[k], 2) for k in ("frete_shopee", "frete_tiktok", "quebrado_bancada", "quebrado_motivo", "garantia")},
+        **{k: round(valores[k], 2) for k in ("frete_shopee", "frete_tiktok", "quebrado_bancada", "quebrado_motivo",
+                                             "quebrado_sem_retorno", "garantia")},
+        "a_cobrar": sorted(cobrar, key=lambda c: c["aberta_em"]),
         "sem_custo": sem_custo, "total": round(total, 2), "total_com_garantia": round(total + valores["garantia"], 2),
         "devolucoes": {p: sum(1 for l in do_ciclo if l["plataforma"] == p) for p in PLATAFORMAS},
     }

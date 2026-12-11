@@ -84,4 +84,11 @@ def publico(d: Devolucao) -> dict:
     r["aguarda_revisao"] = any(a["action"] in ("return_review_ok", "return_review_unified_ok")
                                for p in claim.get("players") or [] if p["type"] == "seller"
                                for a in p.get("available_actions") or [])
+    # O que a plataforma pagou no pedido, pelo extrato (Shopee: repasse final; TikTok: settlement). Produto que não volta
+    # só é perda no que passa disso (bi.perda).
+    fin = (d.bruto or {}).get("financeiro") or {}
+    renda = fin.get("order_income") or {}
+    repasse = (renda.get("escrow_amount_after_adjustment", renda.get("escrow_amount")) if d.plataforma == "shopee"
+               else fin.get("settlement_amount") if d.plataforma == "tiktok" else None)
+    r["repasse_plataforma"] = float(repasse) if repasse not in (None, "") else None
     return r
