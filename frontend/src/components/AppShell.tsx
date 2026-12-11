@@ -14,6 +14,7 @@ type IconName =
   | 'user'
   | 'search'
   | 'radar'
+  | 'cart'
 
 export interface ShellNavItem {
   key: string
@@ -78,6 +79,14 @@ function ShellIcon({ name }: { name: IconName }) {
           <rect x="13" y="3" width="8" height="5" rx="2" />
           <rect x="13" y="10" width="8" height="11" rx="2" />
           <rect x="3" y="13" width="8" height="8" rx="2" />
+        </svg>
+      )
+    case 'cart':
+      return (
+        <svg {...shared}>
+          <path d="M3 4h2.5l2.2 10.5h10L20 7.5H6.3" />
+          <circle cx="9" cy="19" r="1.4" />
+          <circle cx="16.5" cy="19" r="1.4" />
         </svg>
       )
     case 'receipt':
