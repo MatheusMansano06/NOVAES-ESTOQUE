@@ -16,6 +16,8 @@ import base64
 import time
 import threading
 import re
+import socket
+import urllib.error
 import urllib.request
 import urllib.parse
 from datetime import datetime, timedelta
@@ -67,6 +69,36 @@ def _fornecedores_validos(fornecedores: list) -> list:
             forn["padrao"] = False
         validos.append(forn)
     return validos
+
+
+MSG_ESTOQUE_INCERTO = "A Olist não respondeu a tempo. Confira o saldo na Olist antes de repetir."
+
+
+class _EstoqueIncerto:
+    """Resultado de atualizar_estoque quando a Olist não respondeu e a releitura do saldo não confirmou.
+    É falso para quem só testa `if ok`, mas não é uma falha que se possa repetir: o lançamento pode ter
+    entrado. Quem chama usa estoque_incerto() e segura o item até o operador conferir a Olist."""
+
+    incerto = True
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "ESTOQUE_INCERTO"
+
+
+ESTOQUE_INCERTO = _EstoqueIncerto()
+
+
+def estoque_incerto(resultado) -> bool:
+    return getattr(resultado, "incerto", False) is True
+
+
+def _nao_chegou_na_olist(erro: Exception) -> bool:
+    """Erros em que o pedido com certeza não saiu daqui (DNS, conexão recusada): repetir é seguro."""
+    motivo = getattr(erro, "reason", erro)
+    return isinstance(motivo, (socket.gaierror, ConnectionRefusedError))
 
 
 class OlistIntegration:
@@ -1000,8 +1032,17 @@ class OlistIntegration:
         """
         Atualiza o estoque de um produto na Olist
         tipo: 'E' = Entrada (soma), 'S' = Saida (subtrai), 'B' = Balanco (absoluto)
+        Devolve True, False (não entrou: pode repetir) ou ESTOQUE_INCERTO (timeout/conexão
+        caída depois de enviar e a releitura do saldo não confirmou: NÃO repetir sem conferir).
         """
         self._ultimo_erro_estoque = None
+        # Saldo antes da escrita: é com ele que se confere, num timeout, se a E/S entrou.
+        saldo_antes = None
+        if tipo in ("E", "S"):
+            try:
+                saldo_antes = (self.obter_estoque(produto_id, usar_cache=False) or {}).get("saldo")
+            except Exception:
+                saldo_antes = None
         token = self.get_access_token()
         if not token:
             # Fallback para token simples (legado v2)
@@ -1042,17 +1083,47 @@ class OlistIntegration:
                     print(f"[OLIST] 429 ao baixar {produto_id}, aguardando {espera:.1f}s")
                     time.sleep(espera)
                     continue
-                error_body = e.read().decode("utf-8")
+                try:
+                    error_body = e.read().decode("utf-8")
+                except Exception:
+                    error_body = ""
                 print(f"[OLIST] Erro HTTP {e.code} ao atualizar estoque (produto {produto_id}, tipo {tipo}): {error_body[:500]}")
                 self._ultimo_erro_estoque = f"Olist HTTP {e.code}: {error_body[:400]}"
+                if e.code in (500, 502, 504):  # gateway/servidor: o lançamento pode ter entrado
+                    return self._conferir_lancamento(produto_id, tipo, quantidade, saldo_antes)
                 return False
             except Exception as e:
                 print(f"[OLIST] Erro ao atualizar estoque: {e}")
                 self._ultimo_erro_estoque = f"Erro de conexão com a Olist: {str(e)[:300]}"
-                return False
+                if _nao_chegou_na_olist(e):
+                    return False
+                return self._conferir_lancamento(produto_id, tipo, quantidade, saldo_antes)
 
         self._ultimo_erro_estoque = "Olist recusou após retentativas (rate limit 429)."
         return False
+
+    def _conferir_lancamento(self, produto_id, tipo, quantidade, saldo_antes):
+        """Timeout/conexão caída depois de enviar: relê o saldo. Bate com o esperado → entrou (True);
+        senão ESTOQUE_INCERTO. Saldo igual ao de antes NÃO prova que não entrou (a Olist pode ainda
+        estar processando), por isso nunca devolve False aqui."""
+        self._estoque_cache.pop(str(produto_id), None)
+        if tipo == "B":
+            esperado = float(quantidade)
+        elif saldo_antes is None:
+            esperado = None
+        else:
+            esperado = float(saldo_antes) + (float(quantidade) if tipo == "E" else -float(quantidade))
+        try:
+            atual = (self.obter_estoque(produto_id, usar_cache=False) or {}).get("saldo")
+        except Exception:
+            atual = None
+        if esperado is not None and atual is not None and abs(float(atual) - esperado) < 1e-9:
+            print(f"[OLIST] Sem resposta, mas o saldo de {produto_id} confere ({atual}): lançamento {tipo} entrou")
+            self._ultimo_erro_estoque = None
+            return True
+        print(f"[OLIST] Lançamento {tipo} de {quantidade} em {produto_id} INCERTO (antes {saldo_antes}, agora {atual})")
+        self._ultimo_erro_estoque = MSG_ESTOQUE_INCERTO
+        return ESTOQUE_INCERTO
 
     def listar_ativos_com_estoque_zero(self) -> List[Dict]:
         """
