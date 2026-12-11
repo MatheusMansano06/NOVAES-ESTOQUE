@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { animate, motion, useReducedMotion } from 'motion/react'
 import { API_ORIGIN } from '../../services/api'
-import { AbasSegmentadas, Botao, Cartao, EstadoVazio, Selo } from '../../ui/primitivos'
 import { Icone } from '../../ui/icones'
 import './ListaCompraNova.css'
 
 // A lista vem pronta do sistema do Júlio (WMS) via /api/lista-compra; aqui só se mostra.
 // Todo campo é tratado como opcional: o formato é de outro sistema.
+// Tela cheia na linguagem do Hub NVS (papel, tinta, azul), fora da casca antiga.
 
 type Compra = {
   fornecedor?: string | null
@@ -48,21 +49,44 @@ type Lista = {
 }
 
 type Curva = 'todas' | 'A' | 'B' | 'C'
+const CURVAS: Curva[] = ['todas', 'A', 'B', 'C']
 
 const SEM_CATEGORIA = 'Sem categoria'
 const NOME_FONTE: Record<string, string> = { ml: 'Mercado Livre', shopee: 'Shopee', galpao: 'Galpão', tiktok: 'TikTok' }
+// Canal → sigla curta e cor da faixa de vendas.
+const CANAL: Record<string, { sigla: string; cor: string }> = {
+  'mercado livre': { sigla: 'ML', cor: '#f2b705' },
+  shopee: { sigla: 'Shopee', cor: '#ee4d2d' },
+  tiktok: { sigla: 'TikTok', cor: '#22201c' },
+}
+const canalInfo = (nome: string) => CANAL[normalizar(nome)] ?? { sigla: nome, cor: '#8a8478' }
+
+const TINTA: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const qtd = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString('pt-BR', { maximumFractionDigits: 1 }))
 const reais = (v: number | null | undefined) =>
   v == null ? '—' : v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 2 })
+const reaisCurto = (v: number) =>
+  v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', notation: v >= 10000 ? 'compact' : 'standard', maximumFractionDigits: v >= 10000 ? 1 : 0 })
 const normalizar = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+const plural = (n: number, um: string, varios: string) => `${n.toLocaleString('pt-BR')} ${n === 1 ? um : varios}`
 
 function dataHora(iso?: string | null) {
   if (!iso) return null
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return null
   return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+}
+
+function hora(iso?: string | null) {
+  if (!iso) return null
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return null
+  const hoje = new Date().toDateString() === d.toDateString()
+  return hoje
+    ? d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
 // "2026-10-06" ou "2026-10-06T00:00:00" → 06/10/2026 sem passar por fuso (data pura vira o dia anterior em BRT).
@@ -83,9 +107,37 @@ function vendasDoCanal(v: unknown): number | null {
 }
 
 const ordemCurva = (c?: string | null) => ({ A: 0, B: 1, C: 2 })[c as 'A' | 'B' | 'C'] ?? 3
-const tomDaCurva = (c?: string | null) => (c === 'A' ? 'info' : c === 'B' ? 'aviso' : 'neutro') as 'info' | 'aviso' | 'neutro'
+const aComprar = (l: Linha) => Math.max(0, num(l.comprar) ?? 0)
+const somaComprar = (ls: Linha[]) => ls.reduce((s, l) => s + aComprar(l), 0)
 
-export function ListaCompraNova() {
+// Número que corre até o valor novo (some com movimento reduzido).
+function NumeroCorrido({ valor, reduzir }: { valor: number; reduzir: boolean }) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const anterior = useRef(0)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const fmt = (v: number) => Math.round(v).toLocaleString('pt-BR')
+    if (reduzir) {
+      el.textContent = fmt(valor)
+      anterior.current = valor
+      return
+    }
+    const controle = animate(anterior.current, valor, {
+      duration: 0.9,
+      ease: TINTA,
+      onUpdate: (v) => {
+        el.textContent = fmt(v)
+      },
+    })
+    anterior.current = valor
+    return () => controle.stop()
+  }, [valor, reduzir])
+  return <span ref={ref} aria-hidden="true" />
+}
+
+export function ListaCompraNova({ onVoltar }: { onVoltar: () => void }) {
+  const reduzir = !!useReducedMotion()
   const [dados, setDados] = useState<Lista | null>(null)
   const [carregando, setCarregando] = useState(true)
   const [atualizando, setAtualizando] = useState(false)
@@ -134,29 +186,43 @@ export function ListaCompraNova() {
     [dados],
   )
 
-  // Grupos na ordem do produto mais importante de cada categoria;
-  // no seletor, ordem alfabética. "Sem categoria" sempre por último.
+  // Categorias na ordem do produto mais importante de cada uma; "Sem categoria" sempre por último.
   const categoriasPorPrioridade = useMemo(() => {
     const ordem = [...new Set(linhas.map((l) => l.categoria || SEM_CATEGORIA))]
     return [...ordem.filter((c) => c !== SEM_CATEGORIA), ...ordem.filter((c) => c === SEM_CATEGORIA)]
   }, [linhas])
-  const categorias = useMemo(
-    () => [...categoriasPorPrioridade].sort((a, b) => (a === SEM_CATEGORIA ? 1 : b === SEM_CATEGORIA ? -1 : a.localeCompare(b, 'pt-BR'))),
-    [categoriasPorPrioridade],
-  )
 
-  // Filtros menos a curva: os contadores das abas mostram quanto cada curva tem com o resto aplicado.
-  const semCurva = useMemo(() => {
+  // Busca + "só comprar" valem para tudo; curva e categoria se cruzam:
+  // os contadores de cada um mostram quanto há com o outro aplicado.
+  const base = useMemo(() => {
     const termo = normalizar(busca.trim())
     return linhas.filter(
-      (l) =>
-        (!soComprar || (num(l.comprar) ?? 0) > 0) &&
-        (!categoria || (l.categoria || SEM_CATEGORIA) === categoria) &&
-        (!termo || normalizar(`${l.sku} ${l.nome || ''}`).includes(termo)),
+      (l) => (!soComprar || aComprar(l) > 0) && (!termo || normalizar(`${l.sku} ${l.nome || ''}`).includes(termo)),
     )
-  }, [linhas, soComprar, categoria, busca])
+  }, [linhas, soComprar, busca])
+  const daCategoria = useMemo(() => (categoria ? base.filter((l) => (l.categoria || SEM_CATEGORIA) === categoria) : base), [base, categoria])
+  const daCurva = useMemo(() => (curva === 'todas' ? base : base.filter((l) => l.curva === curva)), [base, curva])
+  const visiveis = useMemo(() => (curva === 'todas' ? daCategoria : daCategoria.filter((l) => l.curva === curva)), [daCategoria, curva])
 
-  const visiveis = useMemo(() => (curva === 'todas' ? semCurva : semCurva.filter((l) => l.curva === curva)), [semCurva, curva])
+  const porCurva = useMemo(() => {
+    const r = { todas: { n: 0, un: 0 }, A: { n: 0, un: 0 }, B: { n: 0, un: 0 }, C: { n: 0, un: 0 } } as Record<Curva, { n: number; un: number }>
+    for (const l of daCategoria) {
+      r.todas.n++
+      r.todas.un += aComprar(l)
+      const c = l.curva as Curva
+      if (c in r && c !== 'todas') {
+        r[c].n++
+        r[c].un += aComprar(l)
+      }
+    }
+    return r
+  }, [daCategoria])
+
+  const porCategoria = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const l of daCurva) m.set(l.categoria || SEM_CATEGORIA, (m.get(l.categoria || SEM_CATEGORIA) ?? 0) + 1)
+    return m
+  }, [daCurva])
 
   // Dentro de cada grupo vale a ordem de `linhas` (curva A→C, faturamento).
   const grupos = useMemo(() => {
@@ -166,33 +232,87 @@ export function ListaCompraNova() {
     return [...mapa].filter(([, ls]) => ls.length > 0)
   }, [categoriasPorPrioridade, visiveis])
 
-  const totalComprar = visiveis.reduce((s, l) => s + Math.max(0, num(l.comprar) ?? 0), 0)
-  const precisam = visiveis.filter((l) => (num(l.comprar) ?? 0) > 0).length
-  const contaCurva = (c: Curva) => (c === 'todas' ? semCurva.length : semCurva.filter((l) => l.curva === c).length)
-
-  if (carregando) {
-    return (
-      <div className="nvs-lc" aria-busy="true">
-        <EstadoVazio icone={<Icone.relogio tamanho={26} />} titulo="Buscando a lista de compra" texto="Lendo vendas e estoque no sistema do Júlio." />
-      </div>
-    )
+  const totalComprar = somaComprar(visiveis)
+  const precisam = visiveis.filter((l) => aComprar(l) > 0).length
+  const filtrando = curva !== 'todas' || !!categoria || !!busca.trim() || !soComprar
+  const limparFiltros = () => {
+    setCurva('todas')
+    setCategoria('')
+    setBusca('')
+    setSoComprar(true)
   }
 
-  if (!dados) {
+  const barra = (
+    <header className="nvs-lc-barra">
+      <button type="button" className="nvs-lc-voltar" onClick={onVoltar} aria-label="Voltar ao NVS">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14.5 5.5 8 12l6.5 6.5" />
+        </svg>
+        <span>NVS</span>
+      </button>
+      <div className="nvs-lc-marca">
+        <span className="nvs-lc-marca__icone" aria-hidden="true">
+          <svg viewBox="0 0 48 48">
+            <path d="M5 8h5l4.5 21h20L39 15H12.5" />
+            <path d="M17.5 20.5h17M19 25h12.5" />
+            <circle cx="18" cy="37" r="2.8" />
+            <circle cx="32" cy="37" r="2.8" />
+          </svg>
+        </span>
+        <h1>Lista de Compra</h1>
+      </div>
+      {dados && (
+        <div className="nvs-lc-barra__fim">
+          {dataHora(dados.gerado_em) && <span className="nvs-lc-barra__hora">Lista de {dataHora(dados.gerado_em)}</span>}
+          <button type="button" className="nvs-lc-atualizar" onClick={() => carregar(true)}
+            disabled={atualizando}
+            aria-busy={atualizando || undefined}
+            aria-label={atualizando ? 'Atualizando a lista' : 'Atualizar a lista'}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className={atualizando ? 'nvs-lc-gira' : undefined}>
+              <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8" />
+              <path d="M4 3.5V8h4.5" />
+              <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16" />
+              <path d="M20 20.5V16h-4.5" />
+            </svg>
+            <span>{atualizando ? 'Atualizando' : 'Atualizar'}</span>
+          </button>
+        </div>
+      )}
+    </header>
+  )
+
+  if (carregando || !dados) {
     return (
       <div className="nvs-lc">
-        <Cartao className="nvs-lc__vazio-cartao">
-          <EstadoVazio
-            icone={<Icone.alerta tamanho={26} />}
-            titulo="Lista de compra indisponível"
-            texto={erro || 'Não consegui carregar a lista.'}
-            acao={
-              <Botao variante="secundario" onClick={() => carregar(true)} carregando={atualizando}>
-                Tentar de novo
-              </Botao>
-            }
-          />
-        </Cartao>
+        {barra}
+        <main className="nvs-lc-estado" aria-busy={carregando}>
+          <motion.div
+            className="nvs-lc-estado__cartao"
+            initial={reduzir ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 260, damping: 32 }}
+          >
+            {carregando ? (
+              <>
+                <span className="nvs-lc-estado__pulso" aria-hidden="true" />
+                <h2>Montando a lista de compra</h2>
+                <p>Lendo vendas e estoque no sistema do Júlio.</p>
+              </>
+            ) : (
+              <>
+                <span className="nvs-lc-estado__icone nvs-lc-estado__icone--erro" aria-hidden="true">
+                  <Icone.alerta tamanho={28} />
+                </span>
+                <h2>Lista de compra indisponível</h2>
+                <p role="alert">{erro || 'Não consegui carregar a lista.'}</p>
+                <button type="button" className="nvs-lc-atualizar" onClick={() => carregar(true)} disabled={atualizando}>
+                  {atualizando ? 'Tentando' : 'Tentar de novo'}
+                </button>
+              </>
+            )}
+          </motion.div>
+        </main>
       </div>
     )
   }
@@ -202,155 +322,252 @@ export function ListaCompraNova() {
   const fontes = Object.entries(dados.fontes || {})
   const inicio = dia(dados.janela?.inicio, false)
   const fim = dia(dados.janela?.fim, false)
+  const comprasDisponivel = dados.compras_disponivel !== false
+  const maiorCurva = Math.max(1, porCurva.A.un + porCurva.B.un + porCurva.C.un)
+
+  const entra = (atraso: number) =>
+    reduzir
+      ? {}
+      : {
+          initial: { opacity: 0, y: 14 },
+          animate: { opacity: 1, y: 0 },
+          transition: { type: 'spring' as const, stiffness: 260, damping: 32, delay: atraso },
+        }
 
   return (
     <div className="nvs-lc">
-      <header className="nvs-lc__topo">
-        <div className="nvs-lc__resumo" aria-live="polite">
-          <p className="nvs-lc__resumo-num">
-            <strong>{precisam.toLocaleString('pt-BR')}</strong> {precisam === 1 ? 'produto para comprar' : 'produtos para comprar'}
-            <span className="nvs-lc__resumo-sep" aria-hidden="true">·</span>
-            <strong>{qtd(totalComprar)}</strong> unidades
-          </p>
-          <p className="nvs-lc__resumo-sub">
-            {inicio && fim ? `Vendas de ${inicio} a ${fim}` : 'Vendas dos últimos 30 dias'}
-            {multiplicador != null && ` × ${qtd(multiplicador)} (prazo de fatura)`}, menos o estoque e o que está em conferência.
-            {dataHora(dados.gerado_em) && ` Lista de ${dataHora(dados.gerado_em)}.`}
-          </p>
-        </div>
-        <Botao variante="secundario" onClick={() => carregar(true)} carregando={atualizando}>
-          Atualizar
-        </Botao>
-      </header>
+      {barra}
 
-      <div className="nvs-lc__avisos">
-        {(dados.desatualizada || avisoAtualizar) && (
-          <p className="nvs-lc__aviso nvs-lc__aviso--erro" role="alert">
-            <Icone.alerta tamanho={18} />
-            <span>
-              {avisoAtualizar || dados.erro || 'O sistema do Júlio não respondeu.'} Mostrando a última lista boa
-              {dataHora(dados.gerado_em) ? `, de ${dataHora(dados.gerado_em)}` : ''}.
-            </span>
-          </p>
-        )}
-        {dados.compras_disponivel === false && (
-          <p className="nvs-lc__aviso">
-            <Icone.alerta tamanho={18} />
-            <span>As compras anteriores (notas fiscais daqui) não chegaram ao sistema do Júlio: a última compra não aparece nos cards.</span>
-          </p>
-        )}
-        {incompletos > 0 && (
-          <p className="nvs-lc__aviso">
-            <Icone.alerta tamanho={18} />
-            <span>
-              {incompletos === 1 ? '1 produto está' : `${incompletos} produtos estão`} sem leitura do estoque do Galpão: o "Comprar" deles
-              pode estar maior do que o real.
-            </span>
-          </p>
-        )}
-        {fontes.length > 0 && (
-          <p className="nvs-lc__fontes">
-            <Icone.relogio tamanho={16} />
-            <span>
-              Leituras:{' '}
-              {fontes.map(([k, v], i) => (
-                <span key={k} className={v ? undefined : 'nvs-lc__fonte--sem'}>
-                  {i > 0 && ' · '}
-                  {NOME_FONTE[k] || k} {dataHora(v) || 'sem leitura'}
-                </span>
-              ))}
-            </span>
-          </p>
-        )}
-      </div>
-
-      <div className="nvs-lc__filtros" role="search">
-        <div className="nvs-lc__curva">
-          <span className="nvs-lc__rotulo" aria-hidden="true">
-            Curva
-          </span>
-          <AbasSegmentadas<Curva>
-            rotuloAria="Curva ABC"
-            valor={curva}
-            onChange={setCurva}
-            opcoes={(['todas', 'A', 'B', 'C'] as Curva[]).map((c) => ({
-              id: c,
-              rotulo: c === 'todas' ? 'Todas' : c,
-              contador: contaCurva(c),
-            }))}
-          />
-        </div>
-        <label className="nvs-lc__campo">
-          <span className="nvs-lc__sr">Categoria</span>
-          <select value={categoria} onChange={(e) => setCategoria(e.target.value)}>
-            <option value="">Todas as categorias</option>
-            {categorias.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="nvs-lc__campo nvs-lc__busca">
-          <Icone.busca tamanho={18} />
-          <span className="nvs-lc__sr">Buscar por SKU ou nome</span>
-          <input type="search" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="SKU ou nome" />
-        </label>
-        <label className="nvs-lc__chave">
-          <input type="checkbox" checked={soComprar} onChange={(e) => setSoComprar(e.target.checked)} />
-          <span>Só o que precisa comprar</span>
-        </label>
-      </div>
-
-      {grupos.length === 0 ? (
-        <Cartao className="nvs-lc__vazio-cartao">
-          <EstadoVazio
-            icone={<Icone.check tamanho={26} />}
-            titulo={linhas.length === 0 ? 'Nenhuma venda na janela' : 'Nada com esses filtros'}
-            texto={
-              linhas.length === 0
-                ? 'O sistema do Júlio não encontrou vendas nos últimos 30 dias.'
-                : soComprar
-                  ? 'Nenhum produto precisa de compra com esses filtros.'
-                  : 'Mude a curva, a categoria ou a busca.'
-            }
-          />
-        </Cartao>
-      ) : (
-        grupos.map(([nome, itens], i) => (
-          <section key={nome} className="nvs-lc__grupo" aria-labelledby={`${idBase}-cat-${i}`}>
-            <h2 className="nvs-lc__grupo-titulo" id={`${idBase}-cat-${i}`}>
-              {nome}
-              <span className="nvs-lc__grupo-cont">
-                {itens.length} {itens.length === 1 ? 'produto' : 'produtos'}
-              </span>
+      <main className="nvs-lc-pagina">
+        <motion.section className="nvs-lc-hero" aria-labelledby={`${idBase}-hero`} {...entra(0)}>
+          <div className="nvs-lc-hero__total">
+            <h2 className="nvs-lc-hero__rotulo" id={`${idBase}-hero`}>
+              Comprar
             </h2>
-            <div className="nvs-lc__lista">
-              {itens.map((l) => (
-                <CardProduto key={l.sku} linha={l} comprasDisponivel={dados.compras_disponivel !== false} multiplicador={multiplicador} />
+            <p className="nvs-lc-hero__num">
+              <NumeroCorrido valor={totalComprar} reduzir={reduzir} />
+              <span className="nvs-lc-hero__un">un.</span>
+            </p>
+            <p className="nvs-lc-sr" aria-live="polite">
+              Comprar {qtd(totalComprar)} unidades em {plural(precisam, 'produto', 'produtos')}.
+            </p>
+            <p className="nvs-lc-hero__sub">
+              em <strong>{plural(precisam, 'produto', 'produtos')}</strong>
+              {visiveis.length !== precisam && <> de {visiveis.length.toLocaleString('pt-BR')} na tela</>}
+            </p>
+            <p className="nvs-lc-hero__conta">
+              {inicio && fim ? `Vendas de ${inicio} a ${fim}` : 'Vendas dos últimos 30 dias'}
+              {multiplicador != null && <> × {qtd(multiplicador)} (prazo de fatura)</>}, menos o estoque e o que está em conferência.
+            </p>
+          </div>
+
+          <div className="nvs-lc-curvas">
+            <div className="nvs-lc-curvas__faixa" aria-hidden="true">
+              {(['A', 'B', 'C'] as const).map((c) =>
+                porCurva[c].un > 0 ? (
+                  <span key={c} className={`nvs-lc-curvas__seg nvs-lc-tom--${c}`} style={{ flexGrow: porCurva[c].un / maiorCurva }} />
+                ) : null,
+              )}
+            </div>
+            <div className="nvs-lc-curvas__botoes" role="group" aria-label="Filtrar por curva ABC">
+              {CURVAS.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`nvs-lc-curva-btn nvs-lc-tom--${c}`}
+                  aria-pressed={curva === c}
+                  onClick={() => setCurva(c)}
+                >
+                  <span className="nvs-lc-curva-btn__nome">
+                    {c === 'todas' ? (
+                      'Todas'
+                    ) : (
+                      <>
+                        <span className="nvs-lc-letra" aria-hidden="true">
+                          {c}
+                        </span>
+                        <span className="nvs-lc-sr">Curva {c}</span>
+                        <span aria-hidden="true">Curva</span>
+                      </>
+                    )}
+                  </span>
+                  <span className="nvs-lc-curva-btn__n">{porCurva[c].n.toLocaleString('pt-BR')}</span>
+                  <span className="nvs-lc-curva-btn__un">{qtd(porCurva[c].un)} un.</span>
+                </button>
               ))}
             </div>
-          </section>
-        ))
-      )}
+          </div>
+        </motion.section>
+
+        <motion.div className="nvs-lc-sinais" {...entra(0.06)}>
+          {fontes.length > 0 && (
+            <ul className="nvs-lc-fontes" aria-label="Hora de cada leitura">
+              {fontes.map(([k, v]) => (
+                <li key={k} className={v ? undefined : 'nvs-lc-fontes--sem'}>
+                  <span className="nvs-lc-fontes__ponto" aria-hidden="true" />
+                  {NOME_FONTE[k] || k} <span className="nvs-lc-fontes__hora">{hora(v) || 'sem leitura'}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {(dados.desatualizada || avisoAtualizar) && (
+            <p className="nvs-lc-aviso nvs-lc-aviso--erro" role="alert">
+              <Icone.alerta tamanho={18} />
+              <span>
+                {avisoAtualizar || dados.erro || 'O sistema do Júlio não respondeu.'} Mostrando a última lista boa
+                {dataHora(dados.gerado_em) ? `, de ${dataHora(dados.gerado_em)}` : ''}.
+              </span>
+            </p>
+          )}
+          {!comprasDisponivel && (
+            <p className="nvs-lc-aviso">
+              <Icone.link tamanho={18} />
+              <span>As compras anteriores (notas fiscais daqui) ainda não chegam ao sistema do Júlio: a última compra fica em espera nos cartões.</span>
+            </p>
+          )}
+          {incompletos > 0 && (
+            <p className="nvs-lc-aviso">
+              <Icone.alerta tamanho={18} />
+              <span>
+                {incompletos === 1 ? '1 produto está' : `${incompletos} produtos estão`} sem leitura do estoque do Galpão: o "Comprar" deles
+                pode estar maior do que o real.
+              </span>
+            </p>
+          )}
+        </motion.div>
+
+        <div className="nvs-lc-corpo">
+          <nav className="nvs-lc-indice" aria-label="Categorias">
+            <p className="nvs-lc-indice__titulo">Categorias</p>
+            <ul>
+              <li>
+                <button type="button" className="nvs-lc-indice__item" aria-pressed={!categoria} onClick={() => setCategoria('')}>
+                  <span>Todas</span>
+                  <span className="nvs-lc-indice__n">{daCurva.length}</span>
+                </button>
+              </li>
+              {categoriasPorPrioridade.map((c) => {
+                const n = porCategoria.get(c) ?? 0
+                if (n === 0 && categoria !== c) return null
+                return (
+                  <li key={c}>
+                    <button type="button" className="nvs-lc-indice__item" aria-pressed={categoria === c} onClick={() => setCategoria(categoria === c ? '' : c)}>
+                      <span>{c}</span>
+                      <span className="nvs-lc-indice__n">{n}</span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </nav>
+
+          <div className="nvs-lc-conteudo">
+            <div className="nvs-lc-ferramentas" role="search">
+              <label className="nvs-lc-busca">
+                <Icone.busca tamanho={18} />
+                <span className="nvs-lc-sr">Buscar por SKU ou nome</span>
+                <input type="search" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar SKU ou nome" />
+              </label>
+              <label className="nvs-lc-categoria">
+                <span className="nvs-lc-sr">Categoria</span>
+                <select value={categoria} onChange={(e) => setCategoria(e.target.value)}>
+                  <option value="">Todas as categorias</option>
+                  {[...categoriasPorPrioridade]
+                    .sort((a, b) => (a === SEM_CATEGORIA ? 1 : b === SEM_CATEGORIA ? -1 : a.localeCompare(b, 'pt-BR')))
+                    .map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="nvs-lc-chave">
+                <input type="checkbox" role="switch" checked={soComprar} onChange={(e) => setSoComprar(e.target.checked)} />
+                <span className="nvs-lc-chave__trilho" aria-hidden="true" />
+                <span>Só o que precisa comprar</span>
+              </label>
+            </div>
+
+            {grupos.length === 0 ? (
+              <div className="nvs-lc-vazio">
+                <span className="nvs-lc-estado__icone" aria-hidden="true">
+                  <Icone.check tamanho={28} />
+                </span>
+                <h2>{linhas.length === 0 ? 'Nenhuma venda na janela' : 'Nada com esses filtros'}</h2>
+                <p>
+                  {linhas.length === 0
+                    ? 'O sistema do Júlio não encontrou vendas nos últimos 30 dias.'
+                    : soComprar
+                      ? 'Nenhum produto precisa de compra com esses filtros.'
+                      : 'Mude a curva, a categoria ou a busca.'}
+                </p>
+                {filtrando && linhas.length > 0 && (
+                  <button type="button" className="nvs-lc-atualizar" onClick={limparFiltros}>
+                    Limpar filtros
+                  </button>
+                )}
+              </div>
+            ) : (
+              grupos.map(([nome, itens], i) => {
+                const un = somaComprar(itens)
+                return (
+                  <section key={nome} className="nvs-lc-grupo" aria-labelledby={`${idBase}-cat-${i}`}>
+                    <header className="nvs-lc-grupo__topo">
+                      <h2 id={`${idBase}-cat-${i}`}>{nome}</h2>
+                      <p>
+                        {plural(itens.length, 'produto', 'produtos')}
+                        {un > 0 && <> · <strong>{qtd(un)} un.</strong> a comprar</>}
+                      </p>
+                    </header>
+                    <div className="nvs-lc-grupo__lista">
+                      {itens.map((l, j) => (
+                        <CardProduto key={l.sku} linha={l} ordem={j} comprasDisponivel={comprasDisponivel} multiplicador={multiplicador} />
+                      ))}
+                    </div>
+                  </section>
+                )
+              })
+            )}
+          </div>
+        </div>
+      </main>
     </div>
   )
 }
 
-function CardProduto({ linha: l, comprasDisponivel, multiplicador }: { linha: Linha; comprasDisponivel: boolean; multiplicador: number | null }) {
+function CardProduto({
+  linha: l,
+  ordem,
+  comprasDisponivel,
+  multiplicador,
+}: {
+  linha: Linha
+  ordem: number
+  comprasDisponivel: boolean
+  multiplicador: number | null
+}) {
   const [semFoto, setSemFoto] = useState(false)
-  const comprar = Math.max(0, num(l.comprar) ?? 0)
+  const idTitulo = useId()
+  const comprar = aComprar(l)
   const canais = Object.entries(l.canais || {})
     .map(([k, v]) => [NOME_FONTE[k] || k, vendasDoCanal(v)] as const)
-    .filter(([, v]) => v != null && v > 0)
+    .filter((c): c is readonly [string, number] => c[1] != null && c[1] > 0)
+  const somaCanais = canais.reduce((s, [, v]) => s + v, 0)
   const est = l.estoque || {}
   const compras = Array.isArray(l.compras) ? l.compras : []
   const [ultima, ...anteriores] = compras
-  const idTitulo = useId()
   const cobertura = num(l.cobertura_dias)
+  const necessidade = num(l.necessidade)
+  const temNoEstoque = (num(est.total) ?? (num(est.galpao) ?? 0) + (num(est.full_ml) ?? 0) + (num(est.full_shopee) ?? 0)) + (num(l.em_conferencia) ?? 0)
+  const cobre = necessidade && necessidade > 0 ? Math.min(1, Math.max(0, temNoEstoque / necessidade)) : null
+  const curva = l.curva === 'A' || l.curva === 'B' || l.curva === 'C' ? l.curva : null
 
   return (
-    <Cartao className={`nvs-lc-card${comprar > 0 ? ' nvs-lc-card--comprar' : ''}`} role="article" aria-labelledby={idTitulo}>
+    <article
+      className={`nvs-lc-card${comprar > 0 ? '' : ' nvs-lc-card--ok'}`}
+      aria-labelledby={idTitulo}
+      style={{ '--i': Math.min(ordem, 8) } as CSSProperties}
+    >
       <div className="nvs-lc-card__produto">
         <div className="nvs-lc-card__foto">
           {l.foto && !semFoto ? (
@@ -361,99 +578,126 @@ function CardProduto({ linha: l, comprasDisponivel, multiplicador }: { linha: Li
         </div>
         <div className="nvs-lc-card__ident">
           <div className="nvs-lc-card__selos">
-            {l.curva && <Selo tom={tomDaCurva(l.curva)}>Curva {l.curva}</Selo>}
-            {l.incompleto && <Selo tom="aviso">Sem leitura do Galpão</Selo>}
+            {curva && (
+              <span className={`nvs-lc-card__curva nvs-lc-tom--${curva}`}>
+                <span className="nvs-lc-letra" aria-hidden="true">
+                  {curva}
+                </span>
+                Curva {curva}
+              </span>
+            )}
+            {l.incompleto && <span className="nvs-lc-card__tag">Sem leitura do Galpão</span>}
           </div>
           <h3 className="nvs-lc-card__nome" id={idTitulo}>
             {l.nome || l.sku}
           </h3>
-          <p className="nvs-lc-card__sku">{l.sku}</p>
-          {num(l.fat_30d) != null && <p className="nvs-lc-card__fat">{reais(l.fat_30d)} em 30 dias</p>}
-        </div>
-      </div>
-
-      <div className="nvs-lc-card__numeros">
-        <div className="nvs-lc-card__comprar">
-          {comprar > 0 ? (
-            <>
-              <span className="nvs-lc-card__comprar-rotulo">Comprar</span>
-              <strong className="nvs-lc-card__comprar-num">{qtd(comprar)}</strong>
-            </>
-          ) : (
-            <span className="nvs-lc-card__ok">
-              <Icone.check tamanho={18} /> Estoque cobre
-            </span>
-          )}
-          {num(l.necessidade) != null && (
-            <span className="nvs-lc-card__meta">
-              Meta {qtd(l.necessidade)}
-              {multiplicador != null && ` (vendas × ${qtd(multiplicador)})`}
-            </span>
-          )}
+          <p className="nvs-lc-card__sku">
+            <span>{l.sku}</span>
+            {num(l.fat_30d) != null && <span title={reais(l.fat_30d)}>{reaisCurto(l.fat_30d as number)} em 30 dias</span>}
+          </p>
         </div>
 
         <dl className="nvs-lc-card__dados">
-          <div className="nvs-lc-card__dado nvs-lc-card__dado--largo">
+          <div className="nvs-lc-dado nvs-lc-dado--vendas">
             <dt>Vendas 30d</dt>
             <dd>
               <strong>{qtd(num(l.vendas_30d))}</strong>
               {canais.length > 0 && (
-                <span className="nvs-lc-card__canais">
-                  {canais.map(([nome, v]) => (
-                    <span key={nome} className="nvs-lc-card__canal">
-                      {nome} {qtd(v)}
-                    </span>
-                  ))}
-                </span>
+                <>
+                  <span className="nvs-lc-canais__faixa" aria-hidden="true">
+                    {canais.map(([nome, v]) => (
+                      <span key={nome} style={{ flexGrow: v / somaCanais, background: canalInfo(nome).cor }} />
+                    ))}
+                  </span>
+                  <span className="nvs-lc-canais">
+                    {canais.map(([nome, v]) => (
+                      <span key={nome}>
+                        <span className="nvs-lc-canais__ponto" style={{ background: canalInfo(nome).cor }} aria-hidden="true" />
+                        <span className="nvs-lc-sr">{nome}</span>
+                        <span aria-hidden="true">{canalInfo(nome).sigla}</span> {qtd(v)}
+                      </span>
+                    ))}
+                  </span>
+                </>
               )}
             </dd>
           </div>
           <Dado rotulo="Galpão" valor={num(est.galpao)} />
           <Dado rotulo="Full ML" valor={num(est.full_ml)} />
           <Dado rotulo="Full Shopee" valor={num(est.full_shopee)} />
-          <Dado rotulo="Em conferência" valor={num(l.em_conferencia)} />
-          <div className="nvs-lc-card__dado">
+          <Dado rotulo="Conferência" valor={num(l.em_conferencia)} />
+          <div className="nvs-lc-dado">
             <dt>Cobertura</dt>
-            <dd>{cobertura == null ? 'sem venda' : `${qtd(cobertura)} ${cobertura === 1 ? 'dia' : 'dias'}`}</dd>
+            <dd>{cobertura == null ? <span className="nvs-lc-dado__sem">sem venda</span> : `${qtd(cobertura)} ${cobertura === 1 ? 'dia' : 'dias'}`}</dd>
           </div>
         </dl>
       </div>
 
-      <div className="nvs-lc-card__compras">
-        <h4 className="nvs-lc-card__compras-titulo">Última compra</h4>
-        {!comprasDisponivel ? (
-          <p className="nvs-lc-card__compras-sem">Indisponível agora</p>
-        ) : !ultima ? (
-          <p className="nvs-lc-card__compras-sem">Nenhuma nota fiscal deste SKU</p>
-        ) : (
-          <>
-            <CompraLinha c={ultima} destaque />
-            {anteriores.length > 0 && (
-              <details className="nvs-lc-card__anteriores">
-                <summary>
-                  {anteriores.length} {anteriores.length === 1 ? 'compra anterior' : 'compras anteriores'}
-                </summary>
-                <ul>
-                  {anteriores.map((c, i) => (
-                    <li key={i}>
-                      <CompraLinha c={c} />
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-          </>
-        )}
+      <div className="nvs-lc-card__lado">
+        <div className="nvs-lc-decisao">
+          {comprar > 0 ? (
+            <p className="nvs-lc-decisao__comprar">
+              <span className="nvs-lc-decisao__rotulo">Comprar</span>
+              <strong>{qtd(comprar)}</strong>
+              <span className="nvs-lc-decisao__un">un.</span>
+            </p>
+          ) : (
+            <p className="nvs-lc-decisao__ok">
+              <Icone.check tamanho={20} /> Estoque cobre
+            </p>
+          )}
+          {cobre != null && (
+            <div className="nvs-lc-medidor">
+              <span className="nvs-lc-medidor__trilho" aria-hidden="true">
+                <span style={{ width: `${Math.max(2, cobre * 100)}%` }} />
+              </span>
+              <span className="nvs-lc-medidor__texto">
+                Estoque cobre {Math.round(cobre * 100)}% da meta de {qtd(necessidade)}
+                {multiplicador != null && <span className="nvs-lc-medidor__nota"> (vendas × {qtd(multiplicador)})</span>}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="nvs-lc-ticket">
+          <h4 className="nvs-lc-ticket__titulo">Última compra</h4>
+          {!comprasDisponivel ? (
+            <p className="nvs-lc-ticket__espera">
+              <Icone.link tamanho={16} />
+              <span>Aguardando as notas fiscais</span>
+            </p>
+          ) : !ultima ? (
+            <p className="nvs-lc-ticket__espera">
+              <span>Nenhuma nota fiscal deste SKU</span>
+            </p>
+          ) : (
+            <>
+              <CompraLinha c={ultima} destaque />
+              {anteriores.length > 0 && (
+                <details className="nvs-lc-ticket__anteriores">
+                  <summary>{plural(anteriores.length, 'compra anterior', 'compras anteriores')}</summary>
+                  <ul>
+                    {anteriores.map((c, i) => (
+                      <li key={i}>
+                        <CompraLinha c={c} />
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
+        </div>
       </div>
-    </Cartao>
+    </article>
   )
 }
 
 function Dado({ rotulo, valor }: { rotulo: string; valor: number | null }) {
   return (
-    <div className="nvs-lc-card__dado">
+    <div className="nvs-lc-dado">
       <dt>{rotulo}</dt>
-      <dd title={valor == null ? 'Sem leitura' : undefined}>{qtd(valor)}</dd>
+      <dd>{valor == null ? <span className="nvs-lc-dado__sem" title="Sem leitura">—</span> : qtd(valor)}</dd>
     </div>
   )
 }
@@ -466,8 +710,8 @@ function CompraLinha({ c, destaque = false }: { c: Compra; destaque?: boolean })
     <div className={`nvs-lc-compra${destaque ? ' nvs-lc-compra--destaque' : ''}`}>
       <span className="nvs-lc-compra__forn">{c.fornecedor || 'Fornecedor não informado'}</span>
       <span className="nvs-lc-compra__info">
-        {quantidade != null && <span>{qtd(quantidade)} un</span>}
-        {custo != null && <span>{reais(custo)}/un</span>}
+        {quantidade != null && <span>{qtd(quantidade)} un.</span>}
+        {custo != null && <span>{reais(custo)}/un.</span>}
         {quando && <span>{quando}</span>}
         {c.nf_numero && <span>NF {c.nf_numero}</span>}
       </span>
