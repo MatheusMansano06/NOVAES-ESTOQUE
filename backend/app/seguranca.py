@@ -28,6 +28,7 @@ _SEGREDO = SEGREDO.encode()
 
 COOKIE = "nvs_sessao"
 VALIDADE_SEGUNDOS = int(os.getenv("SESSION_TTL_SECONDS", str(12 * 3600)))
+VALIDADE_MASTER = int(os.getenv("MASTER_SESSION_TTL_SECONDS", str(90 * 86400)))
 
 # Sem PIN padrão em produção: variável ausente = ninguém entra (falha fechada).
 _PIN_DEV = "" if EM_PRODUCAO else "1234"
@@ -215,8 +216,8 @@ def cookie_da_requisicao(headers) -> Optional[str]:
     return jar[COOKIE].value if COOKIE in jar else None
 
 
-def gravar_cookie(resposta, token: str, https: bool) -> None:
-    resposta.set_cookie(COOKIE, token, max_age=VALIDADE_SEGUNDOS, path="/",
+def gravar_cookie(resposta, token: str, https: bool, max_age: int = VALIDADE_SEGUNDOS) -> None:
+    resposta.set_cookie(COOKIE, token, max_age=max_age, path="/",
                         httponly=True, samesite="lax", secure=https)
 
 

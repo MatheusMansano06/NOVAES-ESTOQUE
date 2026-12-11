@@ -47,10 +47,11 @@ def _sessao_publica(sessao: dict) -> dict:
 
 
 def _responder_com_sessao(request: Request, operador_id, nome: str, papel: str, trocar_pin: bool = False):
-    token = seguranca.criar_sessao(operador_id, nome, papel, trocar_pin=trocar_pin)
+    validade = seguranca.VALIDADE_MASTER if papel == "master" else seguranca.VALIDADE_SEGUNDOS
+    token = seguranca.criar_sessao(operador_id, nome, papel, validade=validade, trocar_pin=trocar_pin)
     resposta = JSONResponse(_sessao_publica({"id": operador_id, "nome": nome, "papel": papel, "trocar": trocar_pin}))
     https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
-    seguranca.gravar_cookie(resposta, token, https)
+    seguranca.gravar_cookie(resposta, token, https, max_age=validade)
     return resposta
 
 

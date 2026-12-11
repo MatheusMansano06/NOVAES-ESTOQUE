@@ -1,4 +1,5 @@
 """A API só responde com sessão assinada; header não dá identidade nem acesso."""
+import time
 import uuid
 
 import pytest
@@ -44,6 +45,15 @@ def test_rotas_publicas_continuam_abertas():
                             ("POST", "/api/shopee/webhook"), ("GET", "/api/imagem-quadrada/ABC.jpg")]:
         assert seguranca.rota_publica(metodo, caminho), caminho
     assert not seguranca.rota_publica("GET", "/api/ml/notificacoes")  # lista interna
+
+
+def test_sessao_master_dura_90_dias():
+    c = _cliente()
+    r = _entrar_master(c)
+    assert r.status_code == 200
+    assert "Max-Age=7776000" in r.headers["set-cookie"]
+    sessao = seguranca.ler_sessao(c.cookies.get(seguranca.COOKIE))
+    assert sessao["exp"] - time.time() > 89 * 86400
 
 
 def test_login_master_grava_cookie_e_libera_api():
