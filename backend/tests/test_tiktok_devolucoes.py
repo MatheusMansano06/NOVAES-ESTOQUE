@@ -100,3 +100,23 @@ def test_shopee_custo_e_o_repasse_liquido_alem_da_taxa_devolucao_facil():
                    "shipping_seller_protection_fee_amount": 0.49}) == 4.22
     assert _custo({"escrow_amount": 94.9, "escrow_amount_after_adjustment": 94.9}) == 0.0  # devolução fechada, venda ficou
     assert _custo({}) is None
+
+
+def test_produto_que_nao_volta_e_perda_menos_o_que_a_plataforma_pagou(monkeypatch):
+    """Reembolso sem devolução e extravio: perde o produto, menos o que a plataforma pagou; extravio sem indenização
+    vai para a lista a cobrar. ML low_cost fica de fora (o ML cobre)."""
+    from datetime import datetime
+
+    from app.central.bi import servico as bi
+
+    monkeypatch.setattr(bi, "custo_na_data", lambda sku, quando: 30.0)
+    base = {"plataforma": "tiktok", "destino": "sem_retorno", "etapa": "encerrada", "motivo": "outro", "conferencia": None,
+            "motivo_plataforma": "package_lost", "repasse_plataforma": 0.0, "aberta_em": datetime(2026, 11, 20),
+            "itens": [{"sku": "X", "quantidade": 2}]}
+    assert bi.perda(base) == ("sem_retorno", 60.0) and bi.a_cobrar(base)
+    indenizado = {**base, "plataforma": "shopee", "motivo_plataforma": "NOT_RECEIPT", "repasse_plataforma": 56.69}
+    assert bi.perda(indenizado) == ("sem_retorno", 3.31) and not bi.a_cobrar(indenizado)
+    assert bi.perda({**base, "repasse_plataforma": 80.0}) == ("sem_retorno", 0.0)
+    assert bi.perda({**base, "etapa": "solicitada"}) == (None, 0.0)  # ainda não reembolsou
+    assert bi.perda({**base, "plataforma": "mercado_livre"}) == (None, 0.0)  # low_cost: o ML cobre
+    assert bi.perda({**base, "conferencia": {"classe": "A"}}) == (None, 0.0)  # voltou e a bancada viu: vale a bancada
