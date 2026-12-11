@@ -24,7 +24,6 @@ import './platform-theme.css'
 import './dashboard-shopee.css'
 import { AppShell, type ShellNavGroup, type ShellStatusItem } from './components/AppShell'
 import {
-  avisarSeSessaoExpirou,
   baixarMultiplosOuPdfs,
   clearOperadorSessao,
   EVENTO_SESSAO_EXPIRADA,
@@ -418,7 +417,6 @@ function App() {
   useEffect(() => {
     if (!escolhendoPlataforma) return
     let vivo = true
-    // credentials explícito: no 1º render este efeito roda antes do wrapper de fetch logo abaixo.
     fetch(`${API_BASE}/api/operadores`, { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -429,22 +427,6 @@ function App() {
       vivo = false
     }
   }, [escolhendoPlataforma])
-
-  useEffect(() => {
-    const originalFetch = window.fetch.bind(window)
-
-    // Todo fetch do app leva o cookie de sessão (em dev a API está em outra porta) e avisa em 401.
-    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const res = await originalFetch(input, { credentials: 'include', ...(init || {}) })
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      avisarSeSessaoExpirou(res.status, url)
-      return res
-    }) as typeof window.fetch
-
-    return () => {
-      window.fetch = originalFetch
-    }
-  }, [])
 
   const loadIntegracoes = async () => {
     try {

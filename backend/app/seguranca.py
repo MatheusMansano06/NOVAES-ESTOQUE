@@ -11,11 +11,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
 from http.cookies import SimpleCookie
 from typing import Optional
+
+from starlette.responses import JSONResponse
 
 EM_PRODUCAO = bool(os.getenv("RAILWAY_ENVIRONMENT"))  # PORT existe local também: não serve de sinal
 
@@ -52,9 +55,43 @@ _PUBLICAS_PREFIXO = (
 CHAVE_AGENTES = os.getenv("AGENTES_API_KEY", "")
 
 
+def chave_de_servico_valida(chave: str) -> bool:
+    return bool(CHAVE_AGENTES) and hmac.compare_digest(chave.encode(), CHAVE_AGENTES.encode())
+
+
 def chave_de_agente_valida(metodo: str, caminho: str, chave: str) -> bool:
-    return (metodo == "GET" and caminho.startswith("/api/agentes/") and bool(CHAVE_AGENTES)
-            and hmac.compare_digest(chave.encode(), CHAVE_AGENTES.encode()))
+    return metodo == "GET" and caminho.startswith("/api/agentes/") and chave_de_servico_valida(chave)
+
+
+# --- Bloqueio de origem (CSRF, sem PIN) ----------------------------------------------
+# Sem PIN, qualquer site aberto no navegador do operador poderia mandar escrita para a API.
+# Escrita em /api/* exige `X-NVS: 1` e Origin/Sec-Fetch-Site da própria casa. O cabeçalho não é
+# segredo: quem barra é o preflight CORS que ele força (só o localhost de dev passa) + Origin + Sec-Fetch-Site.
+_METODOS_LEITURA = {"GET", "HEAD", "OPTIONS"}
+# Servidores de fora que escrevem sem o cabeçalho. Callbacks OAuth (/api/ml|olist|shopee/callback) e a
+# validação GET do webhook Shopee são GET: já passam como leitura.
+_ISENTOS_ORIGEM = {
+    ("POST", "/api/ml/notificacoes"),  # webhook do Mercado Livre
+    ("POST", "/api/shopee/webhook"),   # push da Shopee Open Platform
+}
+_ORIGEM_DEV = re.compile(r"http://(localhost|127\.0\.0\.1):\d+")
+RECUSA_ORIGEM = {"erro": "Requisição recusada: origem desconhecida"}
+
+
+def origem_aceita(metodo: str, caminho: str, headers: dict) -> bool:
+    if metodo in _METODOS_LEITURA or (metodo, caminho.rstrip("/")) in _ISENTOS_ORIGEM:
+        return True
+    if chave_de_servico_valida(headers.get("x-chave-agentes", "")):
+        return True  # servidor com a chave de serviço (Escritório/WMS)
+    if headers.get("x-nvs") != "1":
+        return False
+    origem = headers.get("origin")
+    dev = not EM_PRODUCAO and origem is not None and bool(_ORIGEM_DEV.fullmatch(origem))
+    if origem is not None and not dev and origem.split("://", 1)[-1] != headers.get("host"):
+        return False
+    # Vite em localhost:5173 -> API em localhost:8000 é same-site (porta não conta).
+    return headers.get("sec-fetch-site", "none") in ({"same-origin", "none", "same-site"} if dev
+                                                     else {"same-origin", "none"})
 
 
 def rota_publica(metodo: str, caminho: str) -> bool:
@@ -197,7 +234,8 @@ SESSAO_ANONIMA = {"id": None, "nome": "NVS", "papel": "operador"}
 
 
 class ProtecaoApi:
-    """Lê a sessão assinada de /api/* para scope['sessao']; sem sessão válida, operador anônimo."""
+    """Barra escrita de origem desconhecida e lê a sessão assinada de /api/* para scope['sessao']
+    (sem sessão válida, operador anônimo)."""
 
     def __init__(self, app):
         self.app = app
@@ -205,6 +243,9 @@ class ProtecaoApi:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["path"].startswith("/api/"):
             headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            if not origem_aceita(scope["method"], scope["path"], headers):
+                await JSONResponse(RECUSA_ORIGEM, status_code=403)(scope, receive, send)
+                return
             sessao = ler_sessao(cookie_da_requisicao(headers))
             if sessao and sessao.get("papel") == "operador" and operador_inativo(sessao.get("id")):
                 sessao = None  # operador excluído perde a sessão na hora

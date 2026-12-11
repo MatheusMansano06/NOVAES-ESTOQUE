@@ -71,7 +71,8 @@ def _req(path: str, metodo: str = "GET", corpo: Optional[Dict] = None) -> Option
     # A API exige sessão: o monitor assina a própria, curta, com o SESSION_SECRET do processo.
     from app import seguranca
     token = seguranca.criar_sessao(None, "MONITOR", "operador", validade=300)
-    headers = {"Accept": "application/json", "Cookie": f"{seguranca.COOKIE}={token}"}
+    # X-NVS: escrita sem ele é recusada (bloqueio de origem); o monitor fala como as telas do NVS.
+    headers = {"Accept": "application/json", "Cookie": f"{seguranca.COOKIE}={token}", "X-NVS": "1"}
     if data:
         headers["Content-Type"] = "application/json"
     try:

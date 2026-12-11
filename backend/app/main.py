@@ -41,12 +41,13 @@ async def _on_startup():
 
 app = Starlette(routes=routes, on_startup=[_on_startup])
 
-# Ordem: o último adicionado é o mais externo. A proteção fica por dentro para o 401 ainda passar por CORS e gzip.
+# Ordem: o último adicionado é o mais externo. A proteção fica por dentro para o 403 ainda passar por CORS e gzip.
 app.add_middleware(seguranca.ProtecaoApi)
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1):\d+",  # só o frontend em dev; produção é mesma origem
+    # Só o frontend em dev; produção é mesma origem e não libera localhost (preflight do X-NVS barrado).
+    allow_origin_regex=None if seguranca.EM_PRODUCAO else r"http://(localhost|127\.0\.0\.1):\d+",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
