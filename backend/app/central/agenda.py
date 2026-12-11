@@ -88,12 +88,12 @@ def _ml():
 
 def _shopee_reprocessar():
     """Uma vez só (marca em disco): aplica a regra nova da Shopee às devoluções já salvas.
-    v3 = custo pelo repasse líquido além da taxa Devolução Fácil (somada à parte no B.I.); os meses já fechados do B.I. caem e o B.I. regrava com o valor certo."""
-    if _marca("shopee_custo_repasse_v3").exists():
+    v4 = custo pelo repasse líquido além da taxa Devolução Fácil (somada à parte no B.I.; v3 fechou meses com a taxa dobrada pelo WMS); os meses já fechados do B.I. caem e o B.I. regrava com o valor certo."""
+    if _marca("shopee_custo_repasse_v4").exists():
         return None
     resultado = reprocessar_shopee()
     fechamento.apagar_todos()
-    _marca("shopee_custo_repasse_v3").write_text("ok", encoding="utf-8")
+    _marca("shopee_custo_repasse_v4").write_text("ok", encoding="utf-8")
     return resultado
 
 
