@@ -22,7 +22,7 @@ import { HubNVS, type DestinoHub, type OperadorHub } from './components/HubNVS'
 import { DashboardShopee } from './components/DashboardShopee'
 import './platform-theme.css'
 import './dashboard-shopee.css'
-import { AppShell, type ShellNavGroup, type ShellStatusItem } from './components/AppShell'
+import { TopBar, type AbaTopo, type StatusIntegracao } from './components/TopBar'
 import {
   avisarSeSessaoExpirou,
   baixarMultiplosOuPdfs,
@@ -1626,35 +1626,26 @@ function App() {
   const urlConectarML = mlStatus?.url_autorizacao || `${API_BASE}/api/ml/conectar`
   const urlConectarOlist = olistStatus?.url_autorizacao || `${API_BASE}/api/olist/conectar`
 
-  const topStatuses: ShellStatusItem[] = [
+  const topStatus: StatusIntegracao[] = [
     {
-      label: 'Mercado Livre',
-      value: mlConectado ? 'Conectado' : 'Pendente',
-      tone: mlConectado ? 'positive' : 'warning',
-      onClick: mlConectado ? undefined : () => { window.location.href = urlConectarML },
+      nome: 'Mercado Livre',
+      ok: mlConectado,
+      texto: mlConectado ? 'Conectado' : 'Pendente',
+      acao: mlConectado ? undefined : { rotulo: 'Conectar', onClick: () => { window.location.href = urlConectarML } },
     },
     {
-      label: 'Olist',
-      value: olistConectado ? 'Sincronizado' : 'Pendente',
-      tone: olistConectado ? 'positive' : 'warning',
-      onClick: olistConectado ? undefined : () => { window.location.href = urlConectarOlist },
+      nome: 'Olist',
+      ok: olistConectado,
+      texto: olistConectado ? 'Sincronizado' : 'Pendente',
+      acao: olistConectado ? undefined : { rotulo: 'Conectar', onClick: () => { window.location.href = urlConectarOlist } },
     },
-    {
-      label: 'Fluxo local',
-      value: syncSaudavel ? 'Operacional' : 'Verificando',
-      tone: syncSaudavel ? 'positive' : 'warning',
-    },
+    { nome: 'Fluxo local', ok: !!syncSaudavel, texto: syncSaudavel ? 'Operacional' : 'Verificando' },
   ]
 
-  const navGroups: ShellNavGroup[] = [
-    {
-      label: 'NVS',
-      items: [
-        { key: 'devolucoes', label: 'Devoluções', icon: 'sync', active: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
-        { key: 'notas', label: 'Entrada de Produtos', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
-        { key: 'full-sep', label: 'Separação FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
-      ],
-    },
+  const abasTopo: AbaTopo[] = [
+    { id: 'central-devolucoes', rotulo: 'Devoluções', ativa: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
+    { id: 'notas-fiscais', rotulo: 'Entrada de Produtos', contador: notas.length, ativa: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
+    { id: 'full-operacoes', rotulo: 'Separação FULL', contador: inboundsAtivos.length + divergencias.length, ativa: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
   ]
 
   // Operador escolhido no Hub: entra identificado (sem PIN) e abre a ferramenta.
@@ -1664,21 +1655,23 @@ function App() {
       setPagina(destino)
     })
 
+  // A separação FULL não tem título: a própria tela já diz onde o operador está.
   const renderComShell = (title: string, subtitle: string, conteudo: ReactNode) => (
-    <AppShell
-      title={title}
-      subtitle={subtitle}
-      navGroups={navGroups}
-      statuses={topStatuses}
-      profileName={operadorSessao?.operadorNome || 'NVS Tech'}
-      profileSubtitle={operadorSessao?.role === 'master' ? 'Master conectado' : 'Operador conectado'}
-      onProfileClick={operadorSessao ? trocarOperador : undefined}
-      syncTimeLabel={fmtHora(ultimaSincronizacao)}
-      onTrocarPlataforma={voltarAoHub}
-      brandLogo={<img className="nvs-sidebar__brand-default" src="/assets/nvs-tech-logo.png" alt="NVS TECH" />}
+    <TopBar
+      abas={abasTopo}
+      operadorNome={operadorSessao?.operadorNome || 'NVS Tech'}
+      onTrocarOperador={trocarOperador}
+      onLogo={voltarAoHub}
+      status={topStatus}
     >
+      {title && pagina !== 'full-operacoes' && (
+        <div className="nvs-page-head">
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
+        </div>
+      )}
       {conteudo}
-    </AppShell>
+    </TopBar>
   )
 
   if (escolhendoPlataforma) {
