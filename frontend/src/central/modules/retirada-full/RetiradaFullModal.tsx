@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { api } from "../../shared/api";
+import { api, ErroApi } from "../../shared/api";
 import { reais } from "../../shared/formato";
 import { Icone } from "../../shared/Icone";
 
@@ -30,14 +30,16 @@ interface Props {
 export function RetiradaFullModal({ codigo, onFechar }: Props) {
   const campo = useRef<HTMLInputElement>(null);
   const [produto, setProduto] = useState<Produto | null>(null);
-  const [quantidade, setQuantidade] = useState("1");
+  // Começa vazio e sem seleção: um 2º bipe caído aqui (texto/código longo) não vira quantidade.
+  const [quantidade, setQuantidade] = useState("");
   const [erro, setErro] = useState<string | null>(null);
+  const [incerto, setIncerto] = useState(false);
   const [lancando, setLancando] = useState(false);
   const [feito, setFeito] = useState<Entrada | null>(null);
 
   useEffect(() => {
     api.get<Produto>(`/retirada-full/${encodeURIComponent(codigo.trim())}`)
-      .then((p) => { setProduto(p); setTimeout(() => campo.current?.select(), 0); })
+      .then((p) => { setProduto(p); setTimeout(() => campo.current?.focus(), 0); })
       .catch((e) => setErro((e as Error).message));
   }, [codigo]);
 
@@ -49,17 +51,25 @@ export function RetiradaFullModal({ codigo, onFechar }: Props) {
 
   async function lancar(e: FormEvent) {
     e.preventDefault();
-    const qtd = Number(quantidade);
+    if (lancando || incerto || !produto) return;
+    const texto = quantidade.trim();
+    const qtd = /^\d{1,3}$/.test(texto) ? Number(texto) : NaN;
     if (!Number.isInteger(qtd) || qtd < 1 || qtd > 999) {
-      setErro("Digite uma quantidade inteira entre 1 e 999.");
+      setErro(`"${texto || "vazio"}" não é uma quantidade: digite um número inteiro entre 1 e 999.`);
+      setQuantidade("");
       return;
     }
+    if (!window.confirm(`Dar entrada de ${qtd} un. de ${produto.sku} no estoque vendável da Olist?`)) return;
     setErro(null);
     setLancando(true);
     try {
       setFeito(await api.post<Entrada>(`/retirada-full/${encodeURIComponent(codigo.trim())}/entrada`, { quantidade: qtd }));
     } catch (e) {
-      setErro((e as Error).message);
+      const semResposta = e instanceof ErroApi && !!e.corpo?.incerto;
+      setIncerto(semResposta);
+      setErro(semResposta
+        ? "A Olist não respondeu a tempo. Confira o saldo de " + produto.sku + " na Olist antes de repetir (não lance de novo sem conferir)."
+        : (e as Error).message);
     } finally {
       setLancando(false);
     }
@@ -95,14 +105,17 @@ export function RetiradaFullModal({ codigo, onFechar }: Props) {
             <form onSubmit={lancar}>
               <label className="campo">
                 <span>Quantas unidades voltaram do Full?</span>
-                <input ref={campo} type="number" inputMode="numeric" min={1} max={999} step={1} required
+                <input ref={campo} type="text" inputMode="numeric" required
+                       autoComplete="off" placeholder="1 a 999" disabled={incerto}
                        value={quantidade} onChange={(e) => setQuantidade(e.target.value)} />
               </label>
               <div className="passo-rodape">
                 <button type="button" className="botao" onClick={onFechar}>Cancelar</button>
-                <button type="submit" className="botao principal" disabled={lancando}>
-                  {lancando ? "Lançando…" : "Dar entrada no orgânico"}
-                </button>
+                {!incerto && (
+                  <button type="submit" className="botao principal" disabled={lancando}>
+                    {lancando ? "Lançando…" : "Dar entrada no orgânico"}
+                  </button>
+                )}
               </div>
             </form>
           )}
@@ -119,7 +132,7 @@ export function RetiradaFullModal({ codigo, onFechar }: Props) {
             </>
           )}
 
-          {erro && <p className="aviso erro" role="alert">{erro}</p>}
+          {erro && <p className={incerto ? "aviso" : "aviso erro"} role="alert">{erro}</p>}
         </div>
       </div>
     </div>

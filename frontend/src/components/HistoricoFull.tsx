@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import api, { getOperadorSessao } from '../services/api'
+import { inteiroNaoNegativo, mensagemErro } from '../services/quantidade'
 
 interface InboundResumo {
   id: number
@@ -106,7 +107,7 @@ export function HistoricoFull() {
       const r = await api.get(`/embaldes/${id}/historico-completo`)
       setDados(r.data)
     } catch (e: any) {
-      setErro('Erro ao carregar histórico: ' + (e.response?.data?.erro || String(e)))
+      setErro('Erro ao carregar histórico: ' + (mensagemErro(e.response?.data, String(e))))
     } finally {
       setCarregando(false)
     }
@@ -124,7 +125,7 @@ export function HistoricoFull() {
       await api.post(`/embaldes/${dados.embale_id}/historico-full/${h.id}/decidir`, { aprovar })
       await recarregar()
     } catch (e: any) {
-      setErro('Erro ao decidir: ' + (e.response?.data?.erro || String(e)))
+      setErro('Erro ao decidir: ' + (mensagemErro(e.response?.data, String(e))))
     } finally {
       setAcaoItem(null)
     }
@@ -136,7 +137,7 @@ export function HistoricoFull() {
       const r = await api.get(`/embaldes/${selecionado}/historico-completo`)
       setDados(r.data)
     } catch (e: any) {
-      setErro('Erro ao recarregar: ' + (e.response?.data?.erro || String(e)))
+      setErro('Erro ao recarregar: ' + (mensagemErro(e.response?.data, String(e))))
     }
   }
 
@@ -144,9 +145,12 @@ export function HistoricoFull() {
   const voltarParaSeparacao = async (it: ItemEmEspera) => {
     if (!dados) return
     const bruto = declarar[it.item_id]
-    const qtd = (bruto !== undefined && bruto !== '')
-      ? Math.max(0, Math.round(Number(bruto) || 0))
-      : Math.round(it.quantidade_full || 0)
+    // Fração é recusada, nunca arredondada calada (a quantidade vira o "Vai pro FULL" e depois a baixa).
+    const qtd = inteiroNaoNegativo((bruto !== undefined && bruto !== '') ? bruto : (it.quantidade_full ?? 0))
+    if (qtd === null) {
+      setErro(`Quantidade inválida para "${it.titulo_anuncio}": digite um número inteiro de unidades (sem fração).`)
+      return
+    }
     setAcaoItem(it.item_id)
     setErro('')
     try {
@@ -154,7 +158,7 @@ export function HistoricoFull() {
       await api.post(`/embaldes/${dados.embale_id}/itens/${it.item_id}/em-espera`, { em_espera: 0 })
       await recarregar()
     } catch (e: any) {
-      setErro('Erro ao voltar pra separação: ' + (e.response?.data?.erro || String(e)))
+      setErro('Erro ao voltar pra separação: ' + (mensagemErro(e.response?.data, String(e))))
     } finally {
       setAcaoItem(null)
     }
@@ -168,7 +172,7 @@ export function HistoricoFull() {
       await api.post(`/embaldes/${dados.embale_id}/itens/${item_id}/nao-enviar`, { nao_enviar: 1 })
       await recarregar()
     } catch (e: any) {
-      setErro('Erro ao excluir da separação: ' + (e.response?.data?.erro || String(e)))
+      setErro('Erro ao excluir da separação: ' + (mensagemErro(e.response?.data, String(e))))
     } finally {
       setAcaoItem(null)
     }
@@ -182,7 +186,7 @@ export function HistoricoFull() {
       await api.post(`/embaldes/${dados.embale_id}/itens/${item_id}/nao-enviar`, { nao_enviar: 0 })
       await recarregar()
     } catch (e: any) {
-      setErro('Erro ao trazer de volta: ' + (e.response?.data?.erro || String(e)))
+      setErro('Erro ao trazer de volta: ' + (mensagemErro(e.response?.data, String(e))))
     } finally {
       setAcaoItem(null)
     }

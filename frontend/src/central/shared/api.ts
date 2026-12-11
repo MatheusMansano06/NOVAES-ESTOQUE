@@ -5,7 +5,8 @@ export const BASE_API = `${API_ORIGIN}/api/central`;
 
 /** Única porta de saída do frontend para o backend. Erro vira mensagem legível do próprio backend. */
 export class ErroApi extends Error {
-  constructor(public status: number, mensagem: string) {
+  /** `corpo` é o JSON do erro (ex.: `incerto`, `movimento`, `marcador` do 409 de escrita sem resposta). */
+  constructor(public status: number, mensagem: string, public corpo: any = null) {
     super(mensagem);
   }
 }
@@ -14,8 +15,8 @@ async function pedir<T>(caminho: string, init?: RequestInit): Promise<T> {
   const r = await fetch(`${BASE_API}${caminho}`, init);
   const corpo = r.headers.get("content-type")?.includes("json") ? await r.json() : null;
   if (!r.ok) {
-    const msg = corpo?.detail ?? corpo?.erro ?? `Falha ${r.status} ao chamar ${caminho}`;
-    throw new ErroApi(r.status, typeof msg === "string" ? msg : JSON.stringify(msg));
+    const msg = corpo?.erro ?? corpo?.error ?? corpo?.detail ?? `Falha ${r.status} ao chamar ${caminho}`;
+    throw new ErroApi(r.status, typeof msg === "string" ? msg : JSON.stringify(msg), corpo);
   }
   return corpo as T;
 }

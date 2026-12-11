@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import api from '../services/api'
+import { AVISO_INCERTO, inteiroNaoNegativo, mensagemErro } from '../services/quantidade'
 
 const SHARED_SYNC_INTERVAL_MS = 20000
 
@@ -63,7 +64,16 @@ interface ItemRevisao {
   em_espera?: number
   tem_historico_full?: boolean
   imagem?: string | null
+  // Estado da escrita na Olist (servidor): 2 = em andamento ou incerta (o operador confere e resolve).
+  estado?: 'pendente' | 'baixado' | 'em_andamento' | 'incerto'
+  operacao_incerta?: { acao?: string | null; movimentos: MovimentoOlist[]; iniciado_em?: string | null } | null
+  componentes_feitos?: { produto_id: string; quantidade: number; sku?: string }[]
+  ja_segurado?: number          // o que a NF já segurou para o FULL (não sai de novo da Olist)
+  quantidade_baixada?: number   // o que saiu da Olist por este item (o desfazer/troca de vínculo devolve isto)
+  quantidade_a_baixar?: number  // o número que a baixa vai gravar agora
 }
+
+interface MovimentoOlist { produto_id: string; tipo: string; quantidade: number; sku?: string; saldo_atual?: number | null }
 
 interface Revisao {
   embale_id: number
@@ -284,13 +294,28 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
   // Baixa os componentes do kit na Olist (cada um vira uma saída). Retorna true se todos OK.
   const baixarKitComponentes = async (it: ItemRevisao, kit: KitInfo): Promise<boolean> => {
     if (!revisao) return false
-    const componentes = kit.componentes.map((c) => ({
-      produto_id: c.produto_id,
-      sku: c.sku,
-      quantidade: Math.max(0, Number(kitQtds[c.produto_id] ?? c.quantidade_sugerida) || 0),
-    }))
-    const resumo = componentes.map((c) => `• ${c.sku || c.produto_id}: ${c.quantidade}`).join('\n')
-    if (!confirm(`Baixar os componentes do kit "${it.titulo_anuncio}" na Olist?\n\n${resumo}\n\nNão há volta.`)) return false
+    const componentes: { produto_id: string; sku: string; quantidade: number }[] = []
+    for (const c of kit.componentes) {
+      const qtd = inteiroNaoNegativo(kitQtds[c.produto_id] ?? c.quantidade_sugerida)
+      if (qtd === null) {
+        setMessage(`Erro: quantidade do componente ${c.sku || c.produto_id} deve ser um número inteiro (sem fração).`)
+        return false
+      }
+      componentes.push({ produto_id: c.produto_id, sku: c.sku, quantidade: qtd })
+    }
+    // Retentativa: o servidor pula o que já entrou; o confirm mostra só o que falta.
+    const feitos = new Set((it.componentes_feitos || []).map((f) => String(f.produto_id)))
+    const faltam = componentes.filter((c) => !feitos.has(String(c.produto_id)))
+    const jaFeitos = componentes.filter((c) => feitos.has(String(c.produto_id)))
+    if (faltam.length === 0) {
+      setMessage('Todos os componentes deste kit já foram baixados. Atualize a tela.')
+      return false
+    }
+    const resumo = faltam.map((c) => `• ${c.sku || c.produto_id}: ${c.quantidade} un`).join('\n')
+    const jaTxt = jaFeitos.length
+      ? `\n\nJá baixados antes (não repete): ${jaFeitos.map((c) => c.sku || c.produto_id).join(', ')}`
+      : ''
+    if (!confirm(`Baixar os componentes do kit "${it.titulo_anuncio}" na Olist?\n\n${resumo}${jaTxt}\n\nNão há volta.`)) return false
     try {
       setBaixandoKit(true)
       const r = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/baixar-kit`, { componentes })
@@ -302,10 +327,14 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
         return true
       }
       setMessage(d.mensagem || 'Alguns componentes do kit falharam')
+      await carregarRevisao(revisao.embale_id, true)
       return false
     } catch (erro: any) {
       const dados = erro.response?.data || {}
-      setMessage('Erro: ' + (dados.erro || dados.error || String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      if (Array.isArray(dados.resultados)) setKitResultado((prev) => ({ ...prev, [it.item_id]: dados.resultados }))
+      setMessage(dados.incerto ? AVISO_INCERTO
+        : 'Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      await carregarRevisao(revisao.embale_id, true)
       return false
     } finally {
       setBaixandoKit(false)
@@ -313,25 +342,101 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
   }
 
   // Desfaz na Olist a baixa/balanço do item (pela diferença) e o devolve para pendente, para refazer.
+  // A prévia (GET) diz exatamente o que vai ser lançado; o POST leva esses movimentos de volta e o
+  // servidor recusa se mudaram no meio.
   const [desfazendoId, setDesfazendoId] = useState<number | null>(null)
   const desfazerItem = async (it: ItemRevisao) => {
-    if (!revisao) return
-    if (!confirm(`Desfazer a baixa/balanço de "${it.titulo_anuncio}"?
-
-O estoque na Olist volta ao que era antes (vendas que caíram no meio são mantidas) e o item fica pendente para refazer.`)) return
+    if (!revisao || desfazendoId !== null) return
+    const base = `/embaldes/${revisao.embale_id}/itens/${it.item_id}/desfazer`
+    let movimentos: { produto_id: string; sku?: string; ajuste: number; tipo: string; quantidade: number }[]
     try {
       setDesfazendoId(it.item_id)
-      const r = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/desfazer`)
+      movimentos = (await api.get(base)).data?.movimentos || []
+    } catch (erro: any) {
+      const dados = erro.response?.data || {}
+      setMessage(dados.incerto ? AVISO_INCERTO : 'Erro: ' + mensagemErro(dados, String(erro)))
+      setDesfazendoId(null)
+      return
+    }
+    const linhas = movimentos.length
+      ? movimentos.map((m) => `• ${m.tipo === 'E' ? 'ENTRADA' : 'SAÍDA'} de ${m.quantidade} un em ${m.sku || `produto ${m.produto_id}`}`).join('\n')
+      : '• nada a lançar na Olist (o item só volta para pendente)'
+    if (!confirm(`Desfazer a baixa/balanço de "${it.titulo_anuncio}"?\n\nVai lançar na Olist:\n${linhas}\n\nO item fica pendente para refazer.`)) {
+      setDesfazendoId(null)
+      return
+    }
+    try {
+      const r = await api.post(base, { movimentos_esperados: movimentos })
       setItensBaixados((prev) => { const n = { ...prev }; delete n[it.item_id]; return n })
       setKitResultado((prev) => { const n = { ...prev }; delete n[it.item_id]; return n })
       setMessage(r.data?.mensagem || 'Desfeito na Olist')
-      await carregarRevisao(revisao.embale_id)
+      await carregarRevisao(revisao.embale_id, true)
     } catch (erro: any) {
       const dados = erro.response?.data || {}
-      setMessage('Erro: ' + (dados.erro || String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      setMessage(dados.incerto ? AVISO_INCERTO
+        : 'Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      await carregarRevisao(revisao.embale_id, true)
     } finally {
       setDesfazendoId(null)
     }
+  }
+
+  // Escrita na Olist que ficou sem resposta: o operador confere na Olist e diz se entrou.
+  // Nada é escrito na Olist aqui; cada botão pede confirmação dizendo o que vai registrar.
+  const [resolvendoId, setResolvendoId] = useState<number | null>(null)
+  const resolverIncerto = async (it: ItemRevisao, foi: boolean) => {
+    if (!revisao || resolvendoId !== null) return
+    const base = `/embaldes/${revisao.embale_id}/itens/${it.item_id}`
+    setResolvendoId(it.item_id)
+    try {
+      let movs: MovimentoOlist[] = it.operacao_incerta?.movimentos || []
+      try {
+        movs = (await api.get(`${base}/incerto`)).data?.movimentos || movs  // relê o saldo atual na Olist
+      } catch { /* sem a releitura, mostra o que o servidor registrou */ }
+      const linhas = movs.length
+        ? movs.map((m) => `• ${m.tipo === 'E' ? 'Entrada' : m.tipo === 'S' ? 'Saída' : 'Balanço (vira)'} de ${m.quantidade} un em ${m.sku || `produto ${m.produto_id}`}`
+          + (m.saldo_atual != null ? ` — saldo agora na Olist: ${m.saldo_atual}` : '')).join('\n')
+        : '• (sem movimento registrado)'
+      const efeito = foi
+        ? 'Vou registrar que ENTROU na Olist: o item fica como feito e NADA é lançado de novo.'
+        : 'Vou registrar que NÃO entrou na Olist: o item volta para antes e você poderá fazer de novo.'
+      if (!window.confirm(`"${it.titulo_anuncio}"\n\nLançamento sem resposta da Olist:\n${linhas}\n\n${efeito}\n\nConfirma?`)) return
+      const r = await api.post(`${base}/resolver-incerto`, { foi })
+      setMessage(foi ? 'Registrado: o lançamento entrou na Olist.' : 'Registrado: não entrou. O item voltou para refazer.')
+      if (r.data?.baixa_aplicada === 1) setItensBaixados((prev) => ({ ...prev, [it.item_id]: 1 }))
+      await carregarRevisao(revisao.embale_id, true)
+    } catch (erro: any) {
+      setMessage('Erro: ' + mensagemErro(erro.response?.data, String(erro)))
+    } finally {
+      setResolvendoId(null)
+    }
+  }
+
+  // Item com escrita na Olist em andamento (2) ou sem resposta: nunca mostra os botões de baixar/desfazer.
+  const estadoEscrita = (it: ItemRevisao): 'em_andamento' | 'incerto' | null =>
+    it.baixa_aplicada === 2 ? (it.estado === 'incerto' ? 'incerto' : 'em_andamento') : null
+
+  const painelEscrita = (it: ItemRevisao, compacto = false) => {
+    if (estadoEscrita(it) === 'em_andamento') {
+      return <span style={{ color: '#1565c0', fontWeight: 700, fontSize: compacto ? '0.8rem' : '0.95rem' }}>Baixando…</span>
+    }
+    const movs = it.operacao_incerta?.movimentos || []
+    const ocupado = resolvendoId === it.item_id
+    const botao = { padding: compacto ? '0.2rem 0.5rem' : '0.5rem 0.9rem', borderRadius: '6px', fontWeight: 700, fontSize: compacto ? '0.72rem' : '0.85rem', cursor: ocupado ? 'wait' : 'pointer', background: '#fff' }
+    return (
+      <div role="status" style={{ background: '#fff8e1', border: '1px solid #ffb300', color: '#8d6e00', borderRadius: '8px', padding: compacto ? '0.35rem 0.5rem' : '0.7rem 0.9rem', fontSize: compacto ? '0.75rem' : '0.88rem', textAlign: 'left' }}>
+        <div style={{ fontWeight: 800 }}>⚠️ Baixa incerta — confira a Olist</div>
+        {!compacto && movs.length > 0 && (
+          <div style={{ marginTop: '0.25rem' }}>
+            Pedido à Olist: {movs.map((m) => `${m.tipo} ${m.quantidade} un${m.sku ? ` (${m.sku})` : ''}`).join(', ')}
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
+          <button type="button" disabled={ocupado} onClick={() => resolverIncerto(it, true)} style={{ ...botao, color: '#2e7d32', border: '1px solid #2e7d32' }}>Já baixou</button>
+          <button type="button" disabled={ocupado} onClick={() => resolverIncerto(it, false)} style={{ ...botao, color: '#c62828', border: '1px solid #c62828' }}>Não baixou</button>
+        </div>
+      </div>
+    )
   }
 
   const carregarInbounds = async () => {
@@ -486,9 +591,13 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       setMessage('Digite a quantidade conferida no físico')
       return
     }
+    const real = inteiroNaoNegativo(qtdRealConferida)
+    if (real === null) {
+      setMessage('Erro: a quantidade conferida deve ser um número inteiro de unidades (sem ponto ou vírgula).')
+      return
+    }
 
     // Abre a aba do WhatsApp AINDA no clique (evita bloqueio de pop-up).
-    const real = parseFloat(qtdRealConferida)
     const vaiPraoFull = Math.round(item.quantidade_full || 0)
     const haveraDivergencia = real < vaiPraoFull
     let janelaWhats: Window | null = null
@@ -520,34 +629,33 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       }
 
       fecharBalanceamentos()
-      await carregarRevisao(embaleId)
+      await carregarRevisao(embaleId, true)
     } catch (erro: any) {
       if (janelaWhats) janelaWhats.close()
       const dados = erro.response?.data || {}
-      const base = dados.erro || dados.error || String(erro)
-      setMessage('Erro: ' + base + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      setMessage(dados.incerto ? AVISO_INCERTO
+        : 'Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      if (dados.incerto) { fecharBalanceamentos(); await carregarRevisao(embaleId, true) }
     } finally {
       setBalanceandoId(null)
     }
   }
 
   const balancearKit = async (item: ItemRevisao, kit: KitInfo, embaleId: number): Promise<boolean> => {
-    const componentes = kit.componentes.map((c) => {
-      const realTxt = kitRealQtds[c.produto_id]
-      return {
-        produto_id: c.produto_id,
-        sku: c.sku,
-        quantidade_no_kit: c.quantidade_no_kit,
-        quantidade_real: realTxt === '' ? NaN : Number(realTxt),
-        quantidade_baixar: Math.max(0, Number(kitQtds[c.produto_id] ?? c.quantidade_sugerida) || 0),
-        descricao: c.descricao,
+    const componentes = []
+    for (const c of kit.componentes) {
+      const real = inteiroNaoNegativo(kitRealQtds[c.produto_id])
+      const baixar = inteiroNaoNegativo(kitQtds[c.produto_id] ?? c.quantidade_sugerida)
+      if (real === null || baixar === null) {
+        setMessage(`Erro: informe números inteiros (sem fração) no componente ${c.sku || c.produto_id}: real no físico e vai pro FULL.`)
+        return false
       }
-    })
-    const invalido = componentes.find((c) => !Number.isFinite(c.quantidade_real) || c.quantidade_real < 0)
-    if (invalido) {
-      setMessage(`Informe a quantidade real conferida para todos os componentes do kit.`)
-      return false
+      componentes.push({ produto_id: c.produto_id, sku: c.sku, quantidade_no_kit: c.quantidade_no_kit,
+        quantidade_real: real, quantidade_baixar: baixar, descricao: c.descricao })
     }
+    const resumo = componentes.map((c) => `• ${c.sku || c.produto_id}: Olist vira ${c.quantidade_real} un`
+      + (c.quantidade_real >= c.quantidade_baixar ? `, depois baixa ${c.quantidade_baixar} pro FULL` : ` (falta ${c.quantidade_baixar - c.quantidade_real} pro FULL: não baixa)`)).join('\n')
+    if (!window.confirm(`Balanço do kit "${item.titulo_anuncio}" na Olist:\n\n${resumo}\n\nConfirma?`)) return false
 
     let janelaWhats: Window | null = null
     const haveraDivergencia = componentes.some((c) => c.quantidade_real < c.quantidade_baixar)
@@ -583,11 +691,18 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       }
 
       fecharBalanceamentos()
-      await carregarRevisao(embaleId)
+      await carregarRevisao(embaleId, true)
       return !!dados.todos_ok
     } catch (erro: any) {
       if (janelaWhats) janelaWhats.close()
       const dados = erro.response?.data || {}
+      if (dados.incerto) {
+        if (Array.isArray(dados.resultados)) setKitResultado((prev) => ({ ...prev, [item.item_id]: dados.resultados }))
+        setMessage(AVISO_INCERTO)
+        fecharBalanceamentos()
+        await carregarRevisao(embaleId, true)
+        return false
+      }
       if (Array.isArray(dados.resultados)) {
         // 502 parcial: mostra o que deu certo/errado por componente em vez de só "502"
         setKitResultado((prev) => ({ ...prev, [item.item_id]: dados.resultados }))
@@ -598,8 +713,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
         setMessage('Erro: ' + (dados.mensagem || 'falha no balanço do kit') + (falhas ? ` — ${falhas}` : ''))
         return false
       }
-      const base = dados.erro || dados.error || String(erro)
-      setMessage('Erro: ' + base + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      setMessage('Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
       return false
     } finally {
       setBalanceandoId(null)
@@ -616,8 +730,9 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
     }
   }
 
-  const carregarRevisao = async (id: number) => {
-    if (revisandoId === id) {
+  // recarregar=true: só relê (depois de uma ação); sem ele o clique no botão abre/fecha a revisão.
+  const carregarRevisao = async (id: number, recarregar = false) => {
+    if (revisandoId === id && !recarregar) {
       // Toggle: fecha
       setRevisandoId(null)
       setRevisao(null)
@@ -673,55 +788,106 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
     api.post(`/embaldes/${embaleId}/posicao-separacao`, { item_id: itemId }).catch(() => { /* posição é best-effort */ })
   }
 
+  // Trava síncrona: dois cliques/Enter antes do React re-renderizar não disparam duas escritas.
+  const emVoo = useRef<Set<string>>(new Set())
+  const travar = (chave: string) => {
+    if (emVoo.current.has(chave)) return false
+    emVoo.current.add(chave)
+    return true
+  }
+  const soltar = (chave: string) => { emVoo.current.delete(chave) }
+
+  const editandoFull = (it: ItemRevisao) =>
+    quantidadesFull[it.item_id] !== undefined && quantidadesFull[it.item_id] !== String(Math.round(it.quantidade_full || 0))
+
+  // Elegível para a baixa em massa: o mesmo que o botão "Baixar" da linha permite (o servidor também pula).
+  const elegivelBaixa = (it: ItemRevisao) =>
+    (it.baixa_aplicada || 0) === 0 && !itensBaixados[it.item_id] && it.olist_encontrado && !it.estoque_indisponivel
+    && !it.tem_falta && !itensEmEspera[it.item_id] && !it.full_pendente && !editandoFull(it)
+    && !(kitPorItem[it.item_id] && typeof kitPorItem[it.item_id] === 'object')
+    && inteiroNaoNegativo(it.quantidade_a_baixar ?? 0) !== null
+
   const confirmarBaixa = async () => {
-    if (!revisao) return
-    if (!confirm('Confirmar a baixa EM MASSA na Olist? Isso escreve no estoque real e não há volta.')) return
+    if (!revisao || !travar('massa')) return
     try {
+      const elegiveis = revisao.itens.filter(elegivelBaixa)
+      if (elegiveis.length === 0) {
+        setMessage('Nenhum item pendente pode ser baixado agora (em espera, com falta, aguardando aprovação ou já baixado).')
+        return
+      }
+      const qtdDe = (it: ItemRevisao) => inteiroNaoNegativo(it.quantidade_a_baixar ?? 0) as number
+      const linhas = elegiveis.map((it) => `• ${it.sku_inbound || it.titulo_anuncio}: ${qtdDe(it)} un`
+        + ((it.ja_segurado || 0) > 0 ? ` (já segurado pela NF: ${it.ja_segurado})` : '')).join('\n')
+      const fora = revisao.itens.length - elegiveis.length
+      if (!confirm(`Baixa EM MASSA na Olist (${elegiveis.length} itens):\n\n${linhas}\n\n`
+        + (fora > 0 ? `${fora} item(ns) ficam de fora (já baixados, em espera, com falta, aguardando aprovação, kit ou Vai pro FULL sem salvar).\n` : '')
+        + 'Kit descoberto só agora o servidor pula (kit baixa pelos componentes).\n\nIsso escreve no estoque real e não há volta.')) return
       setConfirmandoBaixa(true)
+      const itens: Record<number, number> = {}
+      for (const it of elegiveis) itens[it.item_id] = qtdDe(it)
       const resposta = await api.post(`/embaldes/${revisao.embale_id}/confirmar-baixa`, {
-        itens: declaracoes
+        itens, somente_ids: elegiveis.map((it) => it.item_id),
       })
-      setMessage(`Sucesso! ${resposta.data.mensagem}`)
-      // Marca os itens baixados localmente
+      const d = resposta.data
       const novos: Record<number, number> = { ...itensBaixados }
-      for (const r of resposta.data.resultados || []) {
-        if (r.status === 'ok' || r.status === 'ja_baixado') novos[r.item_id] = r.quantidade_baixada || 0
+      for (const r of d.resultados || []) {
+        if (r.status === 'ok' || r.status === 'ja_baixado' || r.status === 'zerado') novos[r.item_id] = r.quantidade_baixada || 1
       }
       setItensBaixados(novos)
+      const incertos = (d.erros || []).filter((e: any) => e.incerto).length
+      const pulados = (d.pulados || []).length
+      const erros = (d.erros || []).length - incertos
+      setMessage((incertos ? `${AVISO_INCERTO} (${incertos} item(ns) sem resposta.) ` : '')
+        + `${d.mensagem}` + (pulados ? ` · ${pulados} pulado(s)` : '') + (erros ? ` · ${erros} com erro (veja a linha)` : ''))
+      await carregarRevisao(revisao.embale_id, true)
     } catch (erro: any) {
-      setMessage('Erro ao confirmar: ' + (erro.response?.data?.erro || String(erro)))
+      setMessage('Erro ao confirmar: ' + mensagemErro(erro.response?.data, String(erro)))
     } finally {
       setConfirmandoBaixa(false)
+      soltar('massa')
     }
   }
 
   const baixarItem = async (it: ItemRevisao): Promise<boolean> => {
     if (!revisao) return false
-    const qtd = Math.round(it.quantidade_full)
-    if (!confirm(`Baixar ${qtd} un. de "${it.titulo_anuncio}" na Olist? Não há volta.`)) return false
+    if (editandoFull(it)) {
+      setMessage('Salve o "Vai pro FULL" (Enter ou clique fora) antes de baixar.')
+      return false
+    }
+    // O número gravado é o que o servidor calcula (Vai pro FULL − o que a NF já segurou); é ele que vai no confirm.
+    const qtd = inteiroNaoNegativo(it.quantidade_a_baixar ?? 0)
+    if (qtd === null) {
+      setMessage(`Erro: a quantidade a baixar (${it.quantidade_a_baixar}) não é inteira. Ajuste o Vai pro FULL.`)
+      return false
+    }
+    const chave = `baixa-${it.item_id}`
+    if (!travar(chave)) return false
     try {
+      const segurado = it.ja_segurado || 0
+      const detalhe = segurado > 0
+        ? `\n\nJá segurado pela NF: ${segurado} un (Vai pro FULL ${Math.round(it.quantidade_full)} = ${segurado} segurado + ${qtd} a baixar).`
+        : ''
+      if (!confirm(`Baixar ${qtd} un. de "${it.titulo_anuncio}" na Olist?${detalhe}\n\nNão há volta.`)) return false
       setBaixandoItemId(it.item_id)
-      const resposta = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/baixa`, {
-        quantidade: qtd
-      })
+      const resposta = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/baixa`, { quantidade: qtd })
       const r = resposta.data
       if (r.status === 'ok' || r.status === 'ja_baixado' || r.status === 'zerado') {
         // FULL = 0 volta 'zerado' com 0 baixado: ainda assim conta como concluído (o valor é só marcador)
-        setItensBaixados({ ...itensBaixados, [it.item_id]: r.quantidade_baixada || qtd || 1 })
+        setItensBaixados((prev) => ({ ...prev, [it.item_id]: r.quantidade_baixada || qtd || 1 }))
         setMessage(r.mensagem || 'Baixa aplicada')
         return true
-      } else {
-        const base = r.mensagem || r.erro || 'Não foi possível baixar'
-        setMessage(base + (r.detalhe ? ` — ${r.detalhe}` : ''))
-        return false
       }
+      setMessage('Erro: ' + mensagemErro(r, r.mensagem || 'Não foi possível baixar') + (r.detalhe ? ` — ${r.detalhe}` : ''))
+      return false
     } catch (erro: any) {
       const dados = erro.response?.data || {}
-      const base = dados.erro || dados.error || String(erro)
-      setMessage('Erro: ' + base + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      setMessage(dados.incerto ? AVISO_INCERTO
+        : 'Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
+      if (dados.incerto || dados.status === 'mudou' || dados.status === 'em_andamento') await carregarRevisao(revisao.embale_id, true)
       return false
     } finally {
       setBaixandoItemId(null)
+      soltar(chave)
     }
   }
 
@@ -753,14 +919,19 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
   const salvarQuantidadeFull = async (it: ItemRevisao) => {
     if (!revisao) return
     const bruto = quantidadesFull[it.item_id]
-    const quantidade = Math.max(0, Number(bruto || 0))
-    if (!Number.isFinite(quantidade)) {
-      setMessage('Digite uma quantidade vÃ¡lida para o FULL')
+    const quantidade = inteiroNaoNegativo(bruto ?? '')
+    const voltar = () => setQuantidadesFull((anterior) => ({ ...anterior, [it.item_id]: String(Math.round(it.quantidade_full || 0)) }))
+    if (quantidade === null) {
+      setMessage('Erro: o Vai pro FULL deve ser um número inteiro de unidades (sem fração).')
+      voltar()
       return
     }
 
     const atual = Number(it.quantidade_full || 0)
     if (Math.abs(atual - quantidade) < 0.0001) return
+    // Enter e o blur logo depois chamam isto duas vezes: só a primeira vai ao servidor.
+    const chave = `full-${it.item_id}`
+    if (!travar(chave)) return
 
     try {
       setSalvandoQuantidadeId(it.item_id)
@@ -771,7 +942,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
         // Operador: virou pedido para o administrador; o FULL continua o de antes.
         setMessage(resposta.data.mensagem || 'Pedido enviado ao administrador')
         setQuantidadesFull((anterior) => ({ ...anterior, [it.item_id]: String(Math.round(it.quantidade_full || 0)) }))
-        await carregarRevisao(revisao.embale_id)
+        await carregarRevisao(revisao.embale_id, true)
         return
       }
       const snapshot: ItemRevisao | undefined = resposta.data.snapshot
@@ -800,10 +971,11 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       }
       await carregarInbounds()
     } catch (erro: any) {
-      setQuantidadesFull((anterior) => ({ ...anterior, [it.item_id]: String(Math.round(it.quantidade_full || 0)) }))
-      setMessage('Erro ao ajustar quantidade do FULL: ' + (erro.response?.data?.erro || String(erro)))
+      voltar()
+      setMessage('Erro ao ajustar quantidade do FULL: ' + mensagemErro(erro.response?.data, String(erro)))
     } finally {
       setSalvandoQuantidadeId(null)
+      soltar(chave)
     }
   }
 
@@ -834,12 +1006,17 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
   }
 
   const vincularAnuncio = async (produto: any) => {
-    if (!vinculandoItem || !revisao) return
-    // Se o item já foi baixado, trocar o vínculo transfere a baixa: estorna no
-    // produto antigo e baixa no novo. Confirma antes (mexe no estoque da Olist).
-    const jaBaixado = vinculandoItem.baixa_aplicada === 1
-    const qtd = Math.round(Number(vinculandoItem.quantidade_full || 0))
-    if (jaBaixado) {
+    if (!vinculandoItem || !revisao || vinculandoProduto) return
+    if (vinculandoItem.baixa_aplicada === 2) {
+      setMessage('Este item tem uma escrita na Olist pendente: resolva antes de trocar o vínculo.')
+      return
+    }
+    // Se o item já foi baixado, trocar o vínculo transfere a baixa: estorna no produto antigo e
+    // baixa no novo o que saiu da Olist por este item (quantidade_baixada). Kit: o servidor recusa.
+    const qtd = vinculandoItem.quantidade_baixada || 0
+    const transfere = vinculandoItem.baixa_aplicada === 1 && qtd > 0
+      && String(vinculandoItem.olist_produto_id || '') !== String(produto.id)
+    if (transfere) {
       const ok = window.confirm(
         `Este item já foi baixado.\n\nTrocar o vínculo vai DEVOLVER ${qtd} un ao produto atual ` +
         `(${vinculandoItem.olist_nome || 'produto antigo'}) e BAIXAR ${qtd} un em "${produto.nome || produto.descricao}".\n\nConfirmar?`
@@ -853,6 +1030,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
         olist_sku: produto.sku || produto.codigo_produto || '',
         olist_nome: produto.nome || produto.descricao || '',
         olist_preco: produto.preco || 0,
+        ...(transfere ? { quantidade_transferir: qtd } : {}),
       })
       setMessage(resp.data?.mensagem || `Vinculado: ${produto.nome || produto.descricao}`)
       setVinculandoItem(null)
@@ -860,9 +1038,11 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       // Recarrega a revisão (agora o item será achado e terá estoque)
       const id = revisao.embale_id
       setRevisandoId(null)
-      await carregarRevisao(id)
+      await carregarRevisao(id, true)
     } catch (erro: any) {
-      setMessage('Erro ao vincular: ' + (erro.response?.data?.erro || String(erro)))
+      const dados = erro.response?.data || {}
+      setMessage(dados.incerto ? AVISO_INCERTO : 'Erro ao vincular: ' + mensagemErro(dados, String(erro)))
+      if (dados.incerto) { setVinculandoItem(null); await carregarRevisao(revisao.embale_id, true) }
     } finally {
       setVinculandoProduto(false)
     }
@@ -1075,8 +1255,8 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
           <div style={{
             marginBottom: '1rem',
             padding: '0.85rem 1rem',
-            backgroundColor: message.toLowerCase().includes('erro') ? '#ffebee' : '#e8f5e9',
-            color: message.toLowerCase().includes('erro') ? '#c62828' : '#2e7d32',
+            backgroundColor: message.startsWith('⚠️') ? '#fff8e1' : message.toLowerCase().includes('erro') ? '#ffebee' : '#e8f5e9',
+            color: message.startsWith('⚠️') ? '#8d6e00' : message.toLowerCase().includes('erro') ? '#c62828' : '#2e7d32',
             borderRadius: '6px',
             fontWeight: 600,
             display: 'flex',
@@ -1084,7 +1264,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
             justifyContent: 'space-between',
             gap: '1rem'
           }}>
-            <span>{message}</span>
+            <span role="status">{message}</span>
             <button
               onClick={() => setMessage('')}
               style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '1.2rem', color: 'inherit', lineHeight: 1 }}
@@ -1505,7 +1685,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
 
                                 {/* Ações */}
                                 <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
-                                  {emEspera ? (
+                                  {estadoEscrita(it) ? painelEscrita(it) : emEspera ? (
                                     <span style={{ padding: '0.6rem 1rem', color: '#999', fontWeight: 700, background: '#f0f0f0', borderRadius: '8px' }}>Bloqueado (em espera)</span>
                                   ) : it.full_pendente && !jaBaixado ? (
                                     <span style={{ padding: '0.6rem 1rem', color: '#8d6e00', fontWeight: 700, background: '#fff8e1', borderRadius: '8px' }}>⏳ Aguardando aprovação</span>
@@ -1564,6 +1744,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                                             </button>
                                             <button
                                               onClick={async () => { const ok = await baixarKitComponentes(it, kit); if (ok) proximo() }}
+                                              onKeyDown={(e) => { if (e.repeat) e.preventDefault() }}
                                               disabled={baixandoKit}
                                               style={{ padding: '0.7rem 1.4rem', background: '#1976D2', color: '#fff', border: 'none', borderRadius: '8px', cursor: baixandoKit ? 'wait' : 'pointer', fontWeight: 700, fontSize: '0.95rem' }}
                                             >
@@ -1581,6 +1762,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                                         {podeBaixar && (
                                           <button
                                             onClick={async () => { const ok = await baixarItem(it); if (ok) proximo() }}
+                                            onKeyDown={(e) => { if (e.repeat) e.preventDefault() }}
                                             disabled={baixandoItemId === it.item_id}
                                             style={{ padding: '0.7rem 1.4rem', background: '#1976D2', color: '#fff', border: 'none', borderRadius: '8px', cursor: baixandoItemId === it.item_id ? 'wait' : 'pointer', fontWeight: 700, fontSize: '0.95rem' }}
                                           >
@@ -1890,7 +2072,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                                         )}
                                       </div>
                                       <div style={{ textAlign: 'center', display: 'flex', gap: '0.3rem', justifyContent: 'center', flexWrap: 'wrap' }}>
-                                        {itensEmEspera[it.item_id] ? (
+                                        {estadoEscrita(it) ? painelEscrita(it, true) : itensEmEspera[it.item_id] ? (
                                           <span style={{ color: '#999', fontWeight: 'bold', fontSize: '0.8rem' }}>Bloqueado</span>
                                         ) : it.full_pendente && !jaBaixado ? (
                                           <span style={{ color: '#8d6e00', fontWeight: 'bold', fontSize: '0.8rem' }}>⏳ Aprovação</span>
@@ -1921,6 +2103,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                                             {podeBaixar ? (
                                               <button
                                                 onClick={() => baixarItem(it)}
+                                                onKeyDown={(e) => { if (e.repeat) e.preventDefault() }}
                                                 disabled={baixandoItemId === it.item_id}
                                                 style={{ padding: '0.3rem 0.7rem', background: '#fff', color: '#1976D2', border: '1px solid #1976D2', borderRadius: '4px', cursor: baixandoItemId === it.item_id ? 'wait' : 'pointer', fontSize: '0.8rem', fontWeight: 'bold' }}
                                               >
@@ -1945,6 +2128,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                       <div style={{ marginTop: '1rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                         <button
                           onClick={confirmarBaixa}
+                          onKeyDown={(e) => { if (e.repeat) e.preventDefault() }}
                           disabled={confirmandoBaixa}
                           style={{ padding: '0.6rem 1.2rem', background: '#1976D2', color: '#fff', border: 'none', borderRadius: '4px', cursor: confirmandoBaixa ? 'not-allowed' : 'pointer', fontWeight: 'bold', opacity: confirmandoBaixa ? 0.7 : 1 }}
                         >
@@ -2167,8 +2351,15 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
             </div>
 
             {(() => {
-              const real = qtdRealConferida ? parseInt(qtdRealConferida) : null
+              const real = qtdRealConferida ? inteiroNaoNegativo(qtdRealConferida) : null
               const full = Math.round(balanceandoItem.quantidade_full)
+              if (qtdRealConferida && real === null) {
+                return (
+                  <div role="alert" style={{ background: '#ffebee', color: '#c62828', padding: '0.75rem', borderRadius: '4px', marginBottom: '1rem', fontSize: '0.85rem', fontWeight: 700 }}>
+                    Digite um número inteiro de unidades (sem ponto ou vírgula): "{qtdRealConferida}" não é aceito.
+                  </div>
+                )
+              }
               const divergente = real !== null && real < full
               if (divergente) {
                 const falta = full - (real as number)
@@ -2188,7 +2379,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                 <div style={{ background: '#e8f5e9', padding: '0.75rem', borderRadius: '4px', marginBottom: '1rem', fontSize: '0.85rem' }}>
                   <strong>O que vai acontecer:</strong>
                   <ul style={{ margin: '0.5rem 0 0 0', paddingLeft: '1.2rem' }}>
-                    <li>Olist será atualizada para {qtdRealConferida || '?'} un (corrigindo erros)</li>
+                    <li>Olist será atualizada para {real ?? '?'} un (corrigindo erros)</li>
                     <li>Será descontado {full} un para o FULL</li>
                     <li>Sobra: {real !== null ? Math.max(0, real - full) : '?'} un disponível</li>
                   </ul>

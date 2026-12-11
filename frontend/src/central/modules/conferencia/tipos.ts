@@ -35,7 +35,10 @@ export interface Lancamento {
   ok?: boolean;
   erro?: string;
   sku_olist?: string;
+  quantidade?: number;
   pela_olist?: boolean; // entrada feita pelo "devolver produtos" da Olist
+  incerto?: string;     // movimento (pid:deposito:tipo) que ficou sem resposta da Olist
+  incerto_em?: string;  // marcador da tentativa: a resposta foi/não foi volta com ele
 }
 
 export interface Conferencia {
