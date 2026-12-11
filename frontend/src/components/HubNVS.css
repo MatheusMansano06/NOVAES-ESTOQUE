@@ -1,0 +1,433 @@
+/* Hub NVS — tela inicial em órbita. Animações no HubNVS.tsx (motion). */
+
+.hub {
+  --cartao-w: clamp(250px, 27vw, 360px);
+  --cartao-h: calc((var(--cartao-w) - 64px) / 2.3 + 48px);
+  --azul: #0a5cff;
+  --anel: 0 0 0 4px rgba(10, 92, 255, 0.32);
+
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: #1d1d1f;
+  font-family: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', system-ui,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(40% 36% at 50% 50%, rgba(10, 108, 255, 0.12), transparent 72%),
+    radial-gradient(24% 20% at 57% 45%, rgba(255, 194, 0, 0.07), transparent 70%),
+    #f5f5f7;
+}
+
+/* ── Repouso ─────────────────────────────────────────────────────────── */
+
+.hub-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.hub-palco {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.hub-orbitas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.hub-elipses {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.hub-elipses ellipse {
+  fill: none;
+  stroke-width: 1;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.hub-selo {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  will-change: transform, filter, opacity;
+}
+
+.hub-selo svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hub-centro {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: var(--cartao-w);
+  height: var(--cartao-h);
+  margin: auto;
+}
+
+.hub-respira {
+  width: 100%;
+  height: 100%;
+}
+
+.hub-logo {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 24px 32px;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 36px;
+  background: rgba(255, 255, 255, 0.7);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(16, 32, 96, 0.05),
+    0 24px 60px -24px rgba(16, 32, 96, 0.3);
+  cursor: pointer;
+  outline: none;
+  transition: box-shadow 0.3s ease;
+}
+
+.hub-logo:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(16, 32, 96, 0.06),
+    0 30px 70px -24px rgba(16, 32, 96, 0.38);
+}
+
+.hub-logo:focus-visible {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 24px 60px -24px rgba(16, 32, 96, 0.3),
+    var(--anel);
+}
+
+.hub-logo[aria-disabled='true'] {
+  cursor: default;
+}
+
+/* O JPEG tem fundo branco: o filtro SVG #hub-sem-fundo vira esse branco em transparência. */
+.hub-logo img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2.3 / 1;
+  object-fit: cover;
+  filter: url(#hub-sem-fundo);
+  pointer-events: none;
+  user-select: none;
+}
+
+/* ── PIN (sem sessão) ────────────────────────────────────────────────── */
+
+.hub-pin {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: calc(50% + var(--cartao-h) / 2 + 28px);
+  width: 220px;
+  margin-left: -110px;
+}
+
+.hub-pin-campo {
+  position: relative;
+}
+
+.hub-pin input {
+  width: 100%;
+  height: 48px;
+  padding: 0 40px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.72);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  color: #1d1d1f;
+  font-size: 20px;
+  letter-spacing: 0.35em;
+  text-align: center;
+  outline: none;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.hub-pin input::placeholder {
+  color: #a1a1a6;
+  font-size: 15px;
+  letter-spacing: 0.2em;
+}
+
+.hub-pin input:focus {
+  border-color: rgba(10, 92, 255, 0.45);
+  box-shadow: 0 0 0 4px rgba(10, 92, 255, 0.14);
+}
+
+.hub-pin input[aria-invalid='true'] {
+  border-color: rgba(255, 59, 48, 0.55);
+}
+
+.hub-pin input[aria-busy='true'] {
+  color: #a1a1a6;
+}
+
+.hub-pin-girando {
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  width: 16px;
+  height: 16px;
+  margin-top: -8px;
+  border: 2px solid rgba(10, 92, 255, 0.2);
+  border-top-color: var(--azul);
+  border-radius: 50%;
+  animation: hub-girar 0.8s linear infinite;
+}
+
+@keyframes hub-girar {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hub-pin-erro {
+  min-height: 18px;
+  margin-top: 10px;
+  color: #d70015;
+  font-size: 13px;
+  text-align: center;
+}
+
+/* ── Aberto ──────────────────────────────────────────────────────────── */
+
+.hub-aberto {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+}
+
+.hub-inundacao {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+}
+
+.hub-voltar {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 16px 0 10px;
+  border: 0;
+  border-radius: 20px;
+  background: rgba(0, 0, 0, 0.04);
+  color: #1d1d1f;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.hub-voltar svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-voltar:hover {
+  background: rgba(0, 0, 0, 0.07);
+}
+
+.hub-voltar:focus-visible {
+  box-shadow: var(--anel);
+}
+
+.hub-cartoes {
+  position: relative;
+  display: flex;
+  gap: 24px;
+  padding: 24px;
+}
+
+.hub-cartao {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+  width: 232px;
+  height: 264px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 30px;
+  background: #f5f5f7;
+  color: #1d1d1f;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.hub-cartao:hover,
+.hub-cartao:focus-visible {
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 24px 48px -16px rgba(16, 32, 96, 0.22);
+}
+
+.hub-cartao:focus-visible {
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 24px 48px -16px rgba(16, 32, 96, 0.22),
+    var(--anel);
+}
+
+.hub-cartao-icone {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 84px;
+  height: 84px;
+  border-radius: 26px;
+  background: linear-gradient(160deg, #eef4ff, #dce8ff);
+  color: var(--azul);
+}
+
+.hub-cartao-icone svg {
+  width: 48px;
+  height: 48px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-cartao-titulo {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.hub-cartao-seta {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(10, 92, 255, 0.08);
+  color: var(--azul);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
+}
+
+.hub-cartao-seta svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-cartao:hover .hub-cartao-seta,
+.hub-cartao:focus-visible .hub-cartao-seta {
+  opacity: 1;
+  transform: none;
+}
+
+/* ── Telas estreitas: cartões empilham em linhas ─────────────────────── */
+
+@media (max-width: 719px) {
+  .hub-cartoes {
+    flex-direction: column;
+    gap: 14px;
+    width: min(100%, 440px);
+    padding: 80px 20px 24px;
+  }
+
+  .hub-cartao {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 18px;
+    width: 100%;
+    height: 92px;
+    padding: 0 20px;
+    border-radius: 24px;
+  }
+
+  .hub-cartao-icone {
+    width: 56px;
+    height: 56px;
+    border-radius: 18px;
+  }
+
+  .hub-cartao-icone svg {
+    width: 34px;
+    height: 34px;
+  }
+
+  .hub-cartao-titulo {
+    font-size: 17px;
+    text-align: left;
+  }
+
+  .hub-cartao-seta {
+    top: 50%;
+    margin-top: -14px;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-pin-girando {
+    animation-duration: 2s;
+  }
+
+  .hub-cartao-seta {
+    transition: opacity 0.2s ease;
+    transform: none;
+  }
+}
