@@ -17,8 +17,8 @@ import { ConferenciaNcm } from './components/ConferenciaNcm'
 import { PaginaClassificacaoTipos, PaginaFiscalMlOlist } from './components/DashboardProdutos'
 import { CalculadoraTikTok } from './components/CalculadoraTikTok'
 import { CentralDevolucoes } from './central/CentralDevolucoes'
-import { PlataformaSelecao, type Platform, LogoMercadoLivre, LogoShopee, LogoOperacao } from './components/PlataformaSelecao'
-import { TelaLogin } from './components/TelaLogin'
+import { type Platform } from './components/PlataformaSelecao'
+import { HubNVS, type DestinoHub } from './components/HubNVS'
 import { TelaDefinirPin } from './components/TelaDefinirPin'
 import { DashboardShopee } from './components/DashboardShopee'
 import './platform-theme.css'
@@ -230,10 +230,8 @@ function App() {
     const saved = localStorage.getItem('platform-tab')
     return (saved === 'ml' || saved === 'shopee' || saved === 'operacao') ? (saved as Platform) : 'ml'
   })
-  // Porta de entrada: sem posto salvo, a primeira tela é a escolha da plataforma.
-  const [escolhendoPlataforma, setEscolhendoPlataforma] = useState(
-    () => !localStorage.getItem('platform-tab'),
-  )
+  // Porta de entrada: sempre o Hub NVS (PIN se não houver sessão, cartões se houver).
+  const [escolhendoPlataforma, setEscolhendoPlataforma] = useState(true)
   const [notaSelecionada, setNotaSelecionada] = useState<NotaFiscal | null>(null)
   const [produtosNota, setProdutosNota] = useState<ItemNota[]>([])
   const [operadoresDisponiveis, setOperadoresDisponiveis] = useState<OperadorOption[]>([])
@@ -409,6 +407,7 @@ function App() {
       salvarSessaoOperador({ operadorId: data.operadorId ?? null, operadorNome: data.operadorNome, role: data.role, trocarPin: data.trocarPin })
       setMasterPin('')
         setPagina('inicial')
+      setEscolhendoPlataforma(true)
     } catch (err: any) {
       setLoginErro(err?.message || 'Não foi possível entrar.')
     } finally {
@@ -1663,116 +1662,20 @@ function App() {
     },
   ]
 
-  const navGroupsRaw: ShellNavGroup[] = [
-    // === DASHBOARD (PRINCIPAL) ===
+  const navGroups: ShellNavGroup[] = [
     {
-      label: 'Dashboard',
+      label: 'NVS',
       items: [
-        { key: 'dashboard', label: 'Dashboard', icon: 'dashboard', active: pagina === 'inicial', onClick: () => setPagina('inicial') },
-        { key: 'notas', label: 'Notas fiscais', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
-        { key: 'full-sep', label: 'FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
-        { key: 'fornecedores', label: 'Fornecedores', icon: 'users', active: pagina === 'fornecedores', onClick: () => setPagina('fornecedores') },
-      ],
-    },
-    // === MARKETPLACE ===
-    {
-      label: 'Marketplace',
-      items: [
-        { key: 'anuncios', label: 'Anuncios ML', icon: 'megaphone', active: pagina === 'anuncios', onClick: () => setPagina('anuncios') },
-        { key: 'divergencia-dimensoes', label: 'Medidas ML', icon: 'warning', active: pagina === 'divergencia-dimensoes', onClick: () => setPagina('divergencia-dimensoes') },
-        { key: 'negociacao-shopee', label: 'Negociação Shopee', icon: 'receipt', active: pagina === 'negociacao-shopee', onClick: () => setPagina('negociacao-shopee') },
-      ],
-    },
-    // === FERRAMENTAS ===
-    {
-      label: 'Ferramentas',
-      items: [
-        { key: 'garimpador', label: 'Garimpador', icon: 'search', active: pagina === 'garimpador', onClick: () => setPagina('garimpador') },
-        { key: 'calculadora-tiktok', label: 'Calculadora TikTok', icon: 'receipt', active: pagina === 'calculadora-tiktok', onClick: () => setPagina('calculadora-tiktok') },
-        { key: 'conferencia-ncm', label: 'Conferência NCM', icon: 'warning', active: pagina === 'conferencia-ncm', onClick: () => setPagina('conferencia-ncm') },
-        { key: 'classificacao-tipos', label: 'Classificação Simples x Kit', icon: 'dashboard', active: pagina === 'classificacao-tipos', onClick: () => setPagina('classificacao-tipos') },
-        { key: 'fiscal-ml-olist', label: 'Fiscal ML x Olist', icon: 'sync', active: pagina === 'fiscal-ml-olist', onClick: () => setPagina('fiscal-ml-olist') },
-      ],
-    },
-    // === ARQUIVADOS ===
-    // Projetos pausados em 15/07/2026 e religados a pedido. O backend deles
-    // nunca saiu do ar — só a tela tinha sido tirada da navegação.
-    {
-      label: 'Arquivados',
-      items: [
-        { key: 'lista-compra', label: 'Lista de Compra', icon: 'receipt', active: pagina === 'lista-compra', onClick: () => setPagina('lista-compra') },
-        { key: 'radar-full', label: 'Radar de Envio', icon: 'radar', active: pagina === 'radar-full', onClick: () => setPagina('radar-full') },
-        { key: 'estoque-embalagens', label: 'Estoque de Embalagens', icon: 'box', active: pagina === 'estoque-embalagens', onClick: () => setPagina('estoque-embalagens') },
+        { key: 'devolucoes', label: 'Devoluções', icon: 'sync', active: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
+        { key: 'notas', label: 'Entrada de Produtos', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
+        { key: 'full-sep', label: 'Separação FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
       ],
     },
   ]
 
-  if (operadorSessao?.role === 'master') {
-    navGroupsRaw.push({
-      label: 'Gestao',
-      items: [
-        { key: 'operadores', label: 'Operadores', icon: 'users', active: pagina === 'operadores', onClick: () => setPagina('operadores') },
-      ],
-    })
-  }
-
-  // Filtrar navGroups: ML mostra anuncios/devolucoes, Shopee mostra só dashboard, Operacao mostra ferramentas/arquivados
-  const navGroups = navGroupsRaw.map((group): ShellNavGroup => {
-    if (group.label === 'Dashboard') {
-      // Dashboard aparece em todas, mas item diferente por platform
-      return {
-        ...group,
-        items: [
-          {
-            key: 'dashboard',
-            label: platform === 'ml' ? 'Dashboard ML' : platform === 'shopee' ? 'Dashboard Shopee' : 'Dashboard',
-            icon: 'dashboard',
-            active: pagina === 'inicial',
-            onClick: () => setPagina('inicial')
-          },
-          { key: 'notas', label: 'Notas fiscais', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
-          { key: 'fornecedores', label: 'Fornecedores', icon: 'users', active: pagina === 'fornecedores', onClick: () => setPagina('fornecedores') },
-          ...(platform === 'ml' ? [
-            { key: 'full-sep', label: 'FULL', icon: 'box' as const, badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') }
-          ] : [])
-        ]
-      }
-    }
-    if (group.label === 'Marketplace') {
-      return {
-        ...group,
-        items: group.items.filter(item => {
-          if (item.key === 'negociacao-shopee') return platform === 'shopee'
-          return platform === 'ml'
-        })
-      }
-    }
-    if (group.label === 'Arquivados') {
-      return {
-        ...group,
-        items: platform === 'operacao' ? group.items : []
-      }
-    }
-    if (group.label === 'Ferramentas') {
-      return {
-        ...group,
-        items: platform === 'operacao' ? group.items : []
-      }
-    }
-    return group
-  }).filter(group => group.items.length > 0)
-
-  const handlePlatformChange = (p: Platform) => {
-    setPlatform(p)
-    localStorage.setItem('platform-tab', p)
+  const abrirDoHub = (destino: DestinoHub) => {
     setEscolhendoPlataforma(false)
-    setPagina('inicial')
-  }
-
-  const brandLogoPorPlataforma: Record<Platform, ReactNode> = {
-    ml: <LogoMercadoLivre />,
-    shopee: <LogoShopee />,
-    operacao: <LogoOperacao />,
+    setPagina(destino)
   }
 
   const renderComShell = (title: string, subtitle: string, conteudo: ReactNode) => (
@@ -1786,7 +1689,7 @@ function App() {
       onProfileClick={operadorSessao ? trocarOperador : undefined}
       syncTimeLabel={fmtHora(ultimaSincronizacao)}
       onTrocarPlataforma={() => setEscolhendoPlataforma(true)}
-      brandLogo={brandLogoPorPlataforma[platform]}
+      brandLogo={<img className="nvs-sidebar__brand-default" src="/assets/nvs-tech-logo.jpeg" alt="NVS TECH" />}
     >
       {conteudo}
     </AppShell>
@@ -1802,48 +1705,21 @@ function App() {
     )
   }
 
-  if (pagina === 'bemvindo') {
+  if (pagina === 'bemvindo' || escolhendoPlataforma) {
     return (
-      <TelaLogin
-        operadores={operadoresDisponiveis}
-        operadorSelecionadoId={operadorSelecionadoId}
-        onSelecionarOperador={setOperadorSelecionadoId}
-        onEntrarComoOperador={entrarComoOperador}
-        masterPin={masterPin}
-        onMasterPinChange={setMasterPin}
-        onEntrarComoMaster={entrarComoMaster}
-        carregandoOperadores={operadoresLoading}
+      <HubNVS
+        autenticado={pagina !== 'bemvindo'}
         entrando={loginLoading}
         erro={loginErro}
+        onEntrar={(pin) => entrar({ master: true, pin })}
+        onAbrir={abrirDoHub}
       />
     )
   }
 
-  // Central de Devoluções: página própria em tela cheia, aberta pelo acesso rápido da seleção de plataforma.
+  // Central de Devoluções: página própria em tela cheia, aberta pelo Hub.
   if (pagina === 'central-devolucoes') {
-    return <CentralDevolucoes onVoltar={() => { setPagina('inicial'); setEscolhendoPlataforma(true) }} />
-  }
-
-  if (escolhendoPlataforma) {
-    return (
-      <PlataformaSelecao
-        onDevolucoes={() => setPagina('central-devolucoes')}
-        onEscolher={handlePlatformChange}
-        atual={localStorage.getItem('platform-tab') ? platform : null}
-        onSair={trocarOperador}
-        onAtalho={(destino) => {
-          setPlatform('operacao')
-          localStorage.setItem('platform-tab', 'operacao')
-          setEscolhendoPlataforma(false)
-          setPagina(destino)
-        }}
-        operadorNome={operadorSessao?.operadorNome || 'NVS Tech'}
-        operadorCargo={operadorSessao?.role === 'master' ? 'Master' : 'Operador'}
-        mlConectado={Boolean(mlStatus?.autorizado)}
-        inboundsAtivos={inboundsAtivos.length}
-        fluxoOk={syncSaudavel}
-      />
-    )
+    return <CentralDevolucoes onVoltar={() => setEscolhendoPlataforma(true)} />
   }
 
   // O painel da Shopee é outro: gira em torno da saúde da conta, não do
