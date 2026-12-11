@@ -28,6 +28,8 @@ def wms(monkeypatch):
     monkeypatch.setenv("FINANCEIRO_SHARED_READ_TOKEN", TOKEN)
     monkeypatch.setitem(compras._lista_cache, "dados", None)
     monkeypatch.setitem(compras._lista_cache, "em", 0.0)
+    monkeypatch.setitem(compras._lista_cache, "falha_em", None)
+    monkeypatch.setitem(compras._lista_cache, "erro", None)
     chamadas = []
     estado = {"resposta": _Resp(200, LISTA)}
 
@@ -60,10 +62,15 @@ def test_segunda_leitura_usa_a_copia(wms):
     assert len(chamadas) == 1
 
 
+def _envelhecer(chave: str, segundos: float):
+    compras._lista_cache[chave] -= segundos
+
+
 def test_fresh_pula_a_copia(wms):
     _, chamadas = wms
     c = TestClient(app)
     c.get(ROTA)
+    _envelhecer("em", 16)
     assert c.get(ROTA, params={"fresh": "1"}).status_code == 200
     assert len(chamadas) == 2
     assert chamadas[1]["params"] == {"fresh": "true"}
@@ -73,6 +80,7 @@ def test_falha_com_copia_devolve_a_ultima_marcada_desatualizada(wms):
     estado, _ = wms
     c = TestClient(app)
     c.get(ROTA)
+    _envelhecer("em", 16)
     estado["resposta"] = httpx.ConnectError("caiu")
     r = c.get(ROTA, params={"fresh": "1"})
     assert r.status_code == 200
@@ -104,3 +112,40 @@ def test_sem_token_da_503_sem_chamar_o_wms(wms, monkeypatch):
     assert r.status_code == 503
     assert r.json()["erro"] == "Conexão com o sistema do Júlio não configurada"
     assert chamadas == []
+
+
+def test_fresh_logo_apos_busca_boa_usa_a_copia(wms):
+    _, chamadas = wms
+    c = TestClient(app)
+    c.get(ROTA)
+    r = c.get(ROTA, params={"fresh": "1"})
+    assert r.status_code == 200 and r.json()["desatualizada"] is False
+    assert len(chamadas) == 1
+
+
+def test_depois_de_falhar_espera_30s_sem_chamar_o_wms(wms):
+    estado, chamadas = wms
+    estado["resposta"] = httpx.ReadTimeout("lento")
+    c = TestClient(app)
+    assert c.get(ROTA).status_code == 503
+    r = c.get(ROTA, params={"fresh": "1"})
+    assert r.status_code == 503 and "não respondeu" in r.json()["erro"]
+    assert len(chamadas) == 1
+    # Passada a espera, tenta de novo e volta a funcionar.
+    _envelhecer("falha_em", 31)
+    estado["resposta"] = _Resp(200, LISTA)
+    assert c.get(ROTA).json()["desatualizada"] is False
+    assert len(chamadas) == 2
+
+
+def test_espera_apos_falha_devolve_a_copia_velha(wms):
+    estado, chamadas = wms
+    c = TestClient(app)
+    c.get(ROTA)
+    _envelhecer("em", 601)
+    estado["resposta"] = httpx.ConnectError("caiu")
+    assert c.get(ROTA).json()["desatualizada"] is True
+    r = c.get(ROTA)
+    assert r.json()["desatualizada"] is True and r.json()["linhas"] == LISTA["linhas"]
+    assert len(chamadas) == 2
+    assert isinstance(chamadas[0]["timeout"], httpx.Timeout)

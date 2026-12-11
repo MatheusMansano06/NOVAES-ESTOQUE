@@ -27,8 +27,11 @@ from app.rotas.comum import (
 # Lista de Compra: vem pronta do sistema do Júlio (WMS), com os mesmos números de lá.
 # Aqui só guardamos uma cópia por 10 min e a última boa, para quando o WMS cair.
 _LISTA_TTL_SEGUNDOS = 600
+_LISTA_ESPERA_FALHA = 30  # depois de uma falha, nem tenta o WMS por 30 s (não empilha pedidos de 20 s)
+_LISTA_FRESH_MINIMO = 15  # "Atualizar" logo depois de uma busca boa só devolve a cópia
+_LISTA_TIMEOUT = httpx.Timeout(20, connect=5)
 _lista_lock = threading.Lock()
-_lista_cache: dict = {"dados": None, "em": 0.0}
+_lista_cache: dict = {"dados": None, "em": 0.0, "falha_em": None, "erro": None}
 
 
 def _buscar_lista_wms(fresh: bool) -> tuple[dict | None, str | None]:
@@ -36,7 +39,7 @@ def _buscar_lista_wms(fresh: bool) -> tuple[dict | None, str | None]:
     url = os.environ.get("WMS_URL", "https://nvs-wms-v2-production.up.railway.app").rstrip("/")
     segredo = os.environ.get("FINANCEIRO_SHARED_READ_TOKEN", "").strip()
     try:
-        r = httpx.get(f"{url}/api/financeiro-ml/lista-compra", timeout=60,
+        r = httpx.get(f"{url}/api/financeiro-ml/lista-compra", timeout=_LISTA_TIMEOUT,
                       params={"fresh": "true" if fresh else "false"},
                       headers={"Authorization": f"Bearer {segredo}"})
     except httpx.HTTPError:
@@ -53,20 +56,28 @@ def _buscar_lista_wms(fresh: bool) -> tuple[dict | None, str | None]:
 
 
 async def lista_compra(request: Request):
-    """GET /api/lista-compra[?fresh=1] — só leitura. Cópia de 10 min; fresh pula a cópia.
-    WMS fora: devolve a última lista boa com desatualizada=true, ou 503 se não houver."""
+    """GET /api/lista-compra[?fresh=1] — só leitura. Cópia de 10 min; fresh pula a cópia (se tiver 15 s ou mais).
+    WMS fora: devolve a última lista boa com desatualizada=true, ou 503 se não houver; após uma falha
+    espera 30 s antes de tentar o WMS de novo."""
     if not os.environ.get("FINANCEIRO_SHARED_READ_TOKEN", "").strip():
         return JSONResponse({"erro": "Conexão com o sistema do Júlio não configurada"}, status_code=503)
     fresh = (request.query_params.get("fresh") or "").lower() in ("1", "true", "sim")
     # Um pedido por vez ao WMS: quem chega junto espera e aproveita a cópia nova.
     with _lista_lock:
         cache = _lista_cache
-        if not fresh and cache["dados"] is not None and time.monotonic() - cache["em"] < _LISTA_TTL_SEGUNDOS:
-            return JSONResponse({**cache["dados"], "desatualizada": False}, headers={"Cache-Control": "no-store"})
-        dados, erro = _buscar_lista_wms(fresh)
-        if dados is not None:
-            cache.update(dados=dados, em=time.monotonic())
-            return JSONResponse({**dados, "desatualizada": False}, headers={"Cache-Control": "no-store"})
+        agora = time.monotonic()
+        if cache["dados"] is not None:
+            idade = agora - cache["em"]
+            if idade < _LISTA_FRESH_MINIMO or (not fresh and idade < _LISTA_TTL_SEGUNDOS):
+                return JSONResponse({**cache["dados"], "desatualizada": False}, headers={"Cache-Control": "no-store"})
+        if cache["falha_em"] is not None and agora - cache["falha_em"] < _LISTA_ESPERA_FALHA:
+            dados, erro = None, cache["erro"]
+        else:
+            dados, erro = _buscar_lista_wms(fresh)
+            if dados is not None:
+                cache.update(dados=dados, em=time.monotonic(), falha_em=None, erro=None)
+                return JSONResponse({**dados, "desatualizada": False}, headers={"Cache-Control": "no-store"})
+            cache.update(falha_em=time.monotonic(), erro=erro)
         if cache["dados"] is not None:
             return JSONResponse({**cache["dados"], "desatualizada": True, "erro": erro},
                                 headers={"Cache-Control": "no-store"})
