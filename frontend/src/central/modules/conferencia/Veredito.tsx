@@ -21,7 +21,8 @@ export function Veredito({ tela, onAtualizar, onIrParaProvas, parte }: Props) {
   const resultado = c.estoque_resultado ?? [];
   const temFoto = evidencias.some((e) => e.tipo === "foto");
   const prejuizo = (c.frete_reverso ?? 0) + (c.garantia ? 0 : c.perda_produto ?? 0);
-  const pendente = d.plataforma === "shopee" ? SHOPEE_PENDENTE.includes(d.status_plataforma) : !!d.aguarda_revisao;
+  const pendente = d.plataforma === "shopee" ? SHOPEE_PENDENTE.includes(d.status_plataforma)
+    : d.plataforma === "tiktok" ? d.pode_contestar : !!d.aguarda_revisao;
   // Shopee (e ML sem reclamação): aceitar ou contestar como antes. ML com reclamação: painel igual ao do ML.
   const fluxoAntigo = c.chamado_manual
     ? <ChamadoManual devolucaoId={d.id} abertoEm={c.chamado_aberto_em} protocolo={c.chamado_protocolo} onFeito={onAtualizar} />

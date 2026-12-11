@@ -1,5 +1,5 @@
 /** Formato único de devolução que o backend devolve (trilha Devoluções). Usado por várias telas. */
-export type Plataforma = "mercado_livre" | "shopee";
+export type Plataforma = "mercado_livre" | "shopee" | "tiktok";
 
 export interface Devolucao {
   id: number;
@@ -26,7 +26,8 @@ export interface Devolucao {
   aberta_em: string;
 }
 
-export const PLATAFORMA: Record<Plataforma, string> = { mercado_livre: "Mercado Livre", shopee: "Shopee" };
+export const PLATAFORMA: Record<Plataforma, string> = { mercado_livre: "Mercado Livre", shopee: "Shopee", tiktok: "TikTok" };
+export const PLATAFORMAS = Object.keys(PLATAFORMA) as Plataforma[];
 
 export const MOTIVO: Record<string, string> = {
   arrependimento: "Se arrependeu da compra",

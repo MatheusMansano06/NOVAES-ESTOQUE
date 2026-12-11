@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import type { Navegacao } from "../../CentralDevolucoes";
-import { MOTIVO, PLATAFORMA, type Plataforma } from "../../shared/devolucao";
+import { MOTIVO, PLATAFORMA, PLATAFORMAS, type Plataforma } from "../../shared/devolucao";
 import { quando, reais } from "../../shared/formato";
 import { Rosca } from "../../shared/graficos";
 import { Icone, type NomeIcone } from "../../shared/Icone";
@@ -32,8 +32,7 @@ const FUNIL: Status[] = ["a_caminho", "aguardando_conferencia", "precisa_acao", 
 const ICONE_FUNIL: Record<string, NomeIcone> = {
   a_caminho: "caminhao", aguardando_conferencia: "lupa", precisa_acao: "alerta", em_mediacao: "balao", resolvida: "ok", finalizada: "caixa",
 };
-const PLATAFORMAS: Plataforma[] = ["mercado_livre", "shopee"];
-const COR_PLATAFORMA: Record<Plataforma, string> = { mercado_livre: "#d99a00", shopee: "#e5482a" };
+const COR_PLATAFORMA: Record<Plataforma, string> = { mercado_livre: "#d99a00", shopee: "#e5482a", tiktok: "#25a4b5" };
 
 function variacao(atual: number, anterior: number) {
   if (!anterior) return null;

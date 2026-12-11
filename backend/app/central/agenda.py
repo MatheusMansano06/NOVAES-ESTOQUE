@@ -18,6 +18,7 @@ from app.central.shopee.sincronizar import atualizar_abertas as atualizar_shopee
 from app.central.shopee.sincronizar import reprocessar_salvas as reprocessar_shopee
 from app.central.shopee.sincronizar import sincronizar as sincronizar_shopee
 from app.central.shopee.sincronizar import sincronizar_falha_entrega
+from app.central.tiktok import sincronizar as tiktok
 
 log = logging.getLogger("central.agenda")
 
@@ -110,6 +111,10 @@ TAREFAS = {
         "shopee_falha_entrega", lambda dias: sincronizar_falha_entrega(dias=dias), VARREDURA_DIAS_SHOPEE),
     "shopee_rastreio": _shopee_rastreio,
     "shopee_reprocessar": _shopee_reprocessar,
+    # Carga inicial do TikTok vai a 60 dias: cobre o mês fechado anterior inteiro para o B.I. mensal.
+    "tiktok": lambda: _com_carga("tiktok", lambda dias: tiktok.sincronizar(dias=60 if dias == CARGA_INICIAL_DIAS else dias),
+                                 VARREDURA_DIAS_SHOPEE),
+    "tiktok_abertas": tiktok.atualizar_abertas,
     "olist_notas_devolucao": lambda: _com_carga("olist", lambda dias: olist_servico.sincronizar_notas_devolucao(dias=CARGA_INICIAL_DIAS if dias > 1 else 1)),
     "olist_cache_pedidos": conferencia_servico.aquecer_cache,
     "kits_olist": kits.completar,  # composição dos kits: custo de kit = soma dos componentes
@@ -172,6 +177,7 @@ def refazer_mes(chave: str) -> None:
     etapas = {
         "refazer_ml": lambda: sincronizar_ml(dias=dias),
         "refazer_shopee": lambda: sincronizar_shopee(dias=dias),
+        "refazer_tiktok": lambda: tiktok.sincronizar(dias=dias),
         "refazer_fatura": lambda: fatura_ml.refazer(chave),
         "logistica_venda": lambda: logistica.completar(limite=5000),
         "mediacao_origem": lambda: mediacao_origem.completar(limite=5000),

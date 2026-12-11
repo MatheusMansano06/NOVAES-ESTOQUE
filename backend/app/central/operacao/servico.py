@@ -54,7 +54,7 @@ def _prejuizo(linha: dict) -> float | None:
 
 def a_caminho_por_plataforma(ls: list[dict]) -> dict:
     """A caminho por plataforma e situação do envio: sempre as duas plataformas, para comparar."""
-    saida = {p: {e: 0 for e in ENVIOS} for p in ("mercado_livre", "shopee")}
+    saida = {p: {e: 0 for e in ENVIOS} for p in ("mercado_livre", "shopee", "tiktok")}
     for l in ls:
         if l["status"] == "a_caminho" and l["plataforma"] in saida:
             saida[l["plataforma"]][l["envio"]] += 1

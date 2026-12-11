@@ -1,7 +1,7 @@
 """Regra da conferência: o que o operador viu + o que a plataforma diz → classe, estoque e se vale contestar."""
 
 # Evidência exigida para contestar: a Shopee pede descrição + foto + vídeo (tabela oficial de disputa).
-EVIDENCIAS = {"shopee": ["foto", "video"], "mercado_livre": ["foto"]}
+EVIDENCIAS = {"shopee": ["foto", "video"], "mercado_livre": ["foto"], "tiktok": ["foto"]}
 
 
 def classificar(c: dict) -> str:
