@@ -27,6 +27,11 @@ def gravar(chave: str, dados: dict) -> None:
         s.merge(FechamentoMes(fatura=chave, dados=dados, fechado_em=datetime.now(timezone.utc).replace(tzinfo=None)))
 
 
+def apagar_todos() -> None:
+    with Sessao.begin() as s:
+        s.query(FechamentoMes).delete()
+
+
 def apagar(chave: str) -> None:
     with Sessao.begin() as s:
         if f := s.get(FechamentoMes, chave):

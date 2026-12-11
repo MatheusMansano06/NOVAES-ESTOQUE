@@ -384,8 +384,12 @@ def _calcular_mes(chave: str, todas: list[dict], faturas: dict) -> dict:
     do_ciclo = [l for l in todas if ini <= l["aberta_em"].date() <= fim]
     valores = defaultdict(float)
     sem_custo = 0
+    pedidos_contados = set()
     for l in do_ciclo:
-        if l["plataforma"] in ("shopee", "tiktok"):  # ML vem da fatura; estas, do que a plataforma informa
+        # ML vem da fatura; estas, do repasse do pedido. O repasse é do pedido: duas devoluções do mesmo pedido
+        # (uma cancelada, outra aceita) carregam o mesmo valor e só contam uma vez.
+        if l["plataforma"] in ("shopee", "tiktok") and (l["plataforma"], l["pedido"]) not in pedidos_contados:
+            pedidos_contados.add((l["plataforma"], l["pedido"]))
             valores[f"frete_{l['plataforma']}"] += l["custo_plataforma"] or 0
         origem, valor = perda(l)
         if origem and valor is None:
