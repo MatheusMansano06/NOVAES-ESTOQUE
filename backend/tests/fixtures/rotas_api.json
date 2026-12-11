@@ -1030,34 +1030,6 @@
   "lista_compra"
  ],
  [
-  "/api/lista-compra/atualizar-estoque",
-  [
-   "POST"
-  ],
-  "lista_compra_atualizar_estoque"
- ],
- [
-  "/api/lista-compra/vincular-estoque-olist",
-  [
-   "POST"
-  ],
-  "lista_compra_vincular_estoque_olist"
- ],
- [
-  "/api/lista-compra/parados",
-  [
-   "GET"
-  ],
-  "lista_compra_parados_status"
- ],
- [
-  "/api/lista-compra/parados/iniciar",
-  [
-   "POST"
-  ],
-  "lista_compra_parados_iniciar"
- ],
- [
   "/api/central/devolucoes",
   [
    "GET"
