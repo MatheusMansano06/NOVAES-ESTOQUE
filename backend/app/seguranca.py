@@ -28,16 +28,15 @@ _SEGREDO = SEGREDO.encode()
 
 COOKIE = "nvs_sessao"
 VALIDADE_SEGUNDOS = int(os.getenv("SESSION_TTL_SECONDS", str(12 * 3600)))
+VALIDADE_MASTER = int(os.getenv("MASTER_SESSION_TTL_SECONDS", str(90 * 86400)))
 
 # Sem PIN padrão em produção: variável ausente = ninguém entra (falha fechada).
 _PIN_DEV = "" if EM_PRODUCAO else "1234"
 PIN_MASTER = os.getenv("MASTER_PIN", _PIN_DEV)
-PIN_OPERADOR = os.getenv("OPERADOR_PIN", _PIN_DEV)
 
 # Rotas chamadas por fora (marketplaces, OAuth, Olist buscando imagem) ou antes do login.
 _PUBLICAS_EXATAS = {
     ("GET", "/api/health"),
-    ("GET", "/api/operadores"),  # lista de nomes da tela de login
     ("GET", "/api/sessao"),
     ("POST", "/api/sessao/entrar"),
     ("POST", "/api/sessao/sair"),
@@ -78,9 +77,8 @@ def _assinar(dados_b64: str) -> str:
     return _b64e(hmac.new(_SEGREDO, dados_b64.encode(), hashlib.sha256).digest())
 
 
-def criar_sessao(operador_id: Optional[int], nome: str, papel: str, validade: Optional[int] = None,
-                 trocar_pin: bool = False) -> str:
-    dados = {"id": operador_id, "nome": nome, "papel": papel, "trocar": trocar_pin,
+def criar_sessao(operador_id: Optional[int], nome: str, papel: str, validade: Optional[int] = None) -> str:
+    dados = {"id": operador_id, "nome": nome, "papel": papel,
              "exp": time.time() + (validade if validade is not None else VALIDADE_SEGUNDOS)}
     dados_b64 = _b64e(json.dumps(dados, separators=(",", ":")).encode())
     return f"{dados_b64}.{_assinar(dados_b64)}"
@@ -129,38 +127,6 @@ def marcar_operador_ativo(operador_id: int, ativo: bool) -> None:
 
 def pin_confere(pin: str, esperado: str) -> bool:
     return bool(esperado) and hmac.compare_digest(str(pin or "").encode(), esperado.encode())
-
-
-# --- PIN pessoal do operador (scrypt, RFC 7914 interativo) -------------------------
-def hash_pin(pin: str) -> str:
-    sal = secrets.token_bytes(16)
-    dk = hashlib.scrypt(pin.encode(), salt=sal, n=2 ** 14, r=8, p=1, dklen=32)
-    return f"scrypt${_b64e(sal)}${_b64e(dk)}"
-
-
-def pin_confere_hash(pin: str, guardado: Optional[str]) -> bool:
-    try:
-        algo, sal, dk = (guardado or "").split("$")
-        if algo != "scrypt" or not pin:
-            return False
-        calc = hashlib.scrypt(str(pin).encode(), salt=_b64d(sal), n=2 ** 14, r=8, p=1, dklen=32)
-        return hmac.compare_digest(calc, _b64d(dk))
-    except Exception:
-        return False
-
-
-def problema_no_pin_novo(pin: str) -> Optional[str]:
-    """Mensagem do que está errado no PIN escolhido, ou None se serve."""
-    if not pin.isdigit() or not 4 <= len(pin) <= 8:
-        return "O PIN deve ter de 4 a 8 números."
-    if pin == PIN_OPERADOR or len(set(pin)) == 1 or pin in "0123456789" or pin in "9876543210":
-        return "Escolha um PIN menos óbvio (sem sequência, repetição ou o PIN inicial)."
-    return None
-
-
-def rota_liberada_para_troca(caminho: str) -> bool:
-    """Com o PIN inicial, a sessão só serve para definir o PIN pessoal."""
-    return caminho.startswith("/api/sessao")
 
 
 # --- Anti força bruta ----------------------------------------------------------
@@ -215,8 +181,8 @@ def cookie_da_requisicao(headers) -> Optional[str]:
     return jar[COOKIE].value if COOKIE in jar else None
 
 
-def gravar_cookie(resposta, token: str, https: bool) -> None:
-    resposta.set_cookie(COOKIE, token, max_age=VALIDADE_SEGUNDOS, path="/",
+def gravar_cookie(resposta, token: str, https: bool, max_age: int = VALIDADE_SEGUNDOS) -> None:
+    resposta.set_cookie(COOKIE, token, max_age=max_age, path="/",
                         httponly=True, samesite="lax", secure=https)
 
 
@@ -225,8 +191,13 @@ def apagar_cookie(resposta) -> None:
 
 
 # --- Middleware ------------------------------------------------------------------
+# Sem PIN (decisão do dono, ciente do risco — app público): sem cookie válido a requisição segue como este
+# operador anônimo. Nunca master: rotas só-master continuam fechadas. Cookie adulterado/vencido cai aqui também.
+SESSAO_ANONIMA = {"id": None, "nome": "NVS", "papel": "operador"}
+
+
 class ProtecaoApi:
-    """Toda /api/* não pública sem sessão válida recebe 401. A sessão vai para scope['sessao']."""
+    """Lê a sessão assinada de /api/* para scope['sessao']; sem sessão válida, operador anônimo."""
 
     def __init__(self, app):
         self.app = app
@@ -237,21 +208,5 @@ class ProtecaoApi:
             sessao = ler_sessao(cookie_da_requisicao(headers))
             if sessao and sessao.get("papel") == "operador" and operador_inativo(sessao.get("id")):
                 sessao = None  # operador excluído perde a sessão na hora
-            scope["sessao"] = sessao
-            publica = (rota_publica(scope["method"], scope["path"])
-                       or chave_de_agente_valida(scope["method"], scope["path"], headers.get("x-chave-agentes", "")))
-            if sessao is None and not publica:
-                await _responder(send, 401, {"erro": "Sessão expirada ou ausente. Entre novamente."})
-                return
-            if sessao and sessao.get("trocar") and not publica and not rota_liberada_para_troca(scope["path"]):
-                await _responder(send, 403, {"erro": "Defina seu PIN pessoal para continuar.", "trocar_pin": True})
-                return
+            scope["sessao"] = sessao or dict(SESSAO_ANONIMA)
         await self.app(scope, receive, send)
-
-
-async def _responder(send, status: int, dados: dict) -> None:
-    corpo = json.dumps(dados).encode()
-    await send({"type": "http.response.start", "status": status,
-                "headers": [(b"content-type", b"application/json"),
-                            (b"content-length", str(len(corpo)).encode())]})
-    await send({"type": "http.response.body", "body": corpo})

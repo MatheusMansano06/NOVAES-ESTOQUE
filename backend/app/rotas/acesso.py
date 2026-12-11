@@ -42,20 +42,20 @@ async def listar_operadores(request: Request):
 
 
 def _sessao_publica(sessao: dict) -> dict:
-    return {"operadorId": sessao.get("id"), "operadorNome": sessao.get("nome"), "role": sessao.get("papel"),
-            "trocarPin": bool(sessao.get("trocar"))}
+    return {"operadorId": sessao.get("id"), "operadorNome": sessao.get("nome"), "role": sessao.get("papel")}
 
 
-def _responder_com_sessao(request: Request, operador_id, nome: str, papel: str, trocar_pin: bool = False):
-    token = seguranca.criar_sessao(operador_id, nome, papel, trocar_pin=trocar_pin)
-    resposta = JSONResponse(_sessao_publica({"id": operador_id, "nome": nome, "papel": papel, "trocar": trocar_pin}))
+def _responder_com_sessao(request: Request, operador_id, nome: str, papel: str):
+    validade = seguranca.VALIDADE_MASTER  # operador e master: 90 dias (sem PIN, não há por que pedir de novo)
+    token = seguranca.criar_sessao(operador_id, nome, papel, validade=validade)
+    resposta = JSONResponse(_sessao_publica({"id": operador_id, "nome": nome, "papel": papel}))
     https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
-    seguranca.gravar_cookie(resposta, token, https)
+    seguranca.gravar_cookie(resposta, token, https, max_age=validade)
     return resposta
 
 
 async def sessao_entrar(request: Request):
-    """POST {operador_id} (sem PIN, acesso livre) ou {master: true, pin} → grava o cookie de sessão."""
+    """POST {operador_id} (sem PIN, escolha no Hub) ou {master: true, pin} → grava o cookie de sessão."""
     ip = seguranca.ip_cliente(request.headers)
     if seguranca.login_bloqueado(ip):
         return JSONResponse({"erro": "Muitas tentativas erradas. Aguarde 15 minutos."}, status_code=429)
@@ -79,39 +79,6 @@ async def sessao_entrar(request: Request):
     if not dados:
         return JSONResponse({"erro": "Operador inválido"}, status_code=401)
     return _responder_com_sessao(request, dados[0], dados[1], "operador")
-
-
-async def sessao_trocar_pin(request: Request):
-    """POST {pin_novo, pin_atual?} — operador define o PIN pessoal (pin_atual dispensado no 1º acesso)."""
-    sessao = request.scope.get("sessao") or {}
-    if sessao.get("papel") != "operador" or sessao.get("id") is None:
-        return JSONResponse({"erro": "Só operadores têm PIN pessoal."}, status_code=400)
-    ip = seguranca.ip_cliente(request.headers)
-    if seguranca.login_bloqueado(ip):
-        return JSONResponse({"erro": "Muitas tentativas erradas. Aguarde 15 minutos."}, status_code=429)
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    pin_novo = str(body.get("pin_novo") or "").strip()
-    problema = seguranca.problema_no_pin_novo(pin_novo)
-    if problema:
-        return JSONResponse({"erro": problema}, status_code=400)
-    db = SessionLocal()
-    try:
-        operador = db.query(Operador).filter(Operador.id == sessao["id"], Operador.ativo == 1).first()
-        if not operador:
-            return JSONResponse({"erro": "Operador não encontrado"}, status_code=404)
-        if not sessao.get("trocar") and not seguranca.pin_confere_hash(str(body.get("pin_atual") or ""), operador.pin_hash):
-            seguranca.registrar_falha(ip)
-            return JSONResponse({"erro": "PIN atual incorreto"}, status_code=401)
-        operador.pin_hash = seguranca.hash_pin(pin_novo)
-        db.commit()
-        operador_id, nome = operador.id, operador.nome
-    finally:
-        db.close()
-    _registrar_log_operacao(request, "pin_definido", "operador", operador_id, f"{nome} definiu o PIN pessoal")
-    return _responder_com_sessao(request, operador_id, nome, "operador")
 
 
 async def resetar_pin_operador(request: Request):
@@ -253,7 +220,6 @@ rotas = [
     Route("/api/sessao", sessao_atual, methods=["GET"]),
     Route("/api/sessao/entrar", sessao_entrar, methods=["POST"]),
     Route("/api/sessao/sair", sessao_sair, methods=["POST"]),
-    Route("/api/sessao/trocar-pin", sessao_trocar_pin, methods=["POST"]),
     Route("/api/operadores/{operador_id:int}", excluir_operador, methods=["DELETE"]),
     Route("/api/operadores/{operador_id:int}/resetar-pin", resetar_pin_operador, methods=["POST"]),
     Route("/api/operadores/historico", historico_operadores, methods=["GET"]),

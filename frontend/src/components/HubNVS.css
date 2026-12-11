@@ -1,0 +1,857 @@
+/* Hub NVS — tela inicial em órbita. Animações no HubNVS.tsx (motion). */
+
+.hub {
+  /* Cartão do logo; o PNG do logo é 720×333 (2,162:1). */
+  --cartao-w: clamp(260px, 27vw, 360px);
+  --cartao-h: calc((var(--cartao-w) - 80px) / 2.162 + 60px);
+  --azul: #0a5cff;
+  --anel: 0 0 0 4px rgba(10, 92, 255, 0.32);
+  --tinta: #22201c;
+
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: #1d1d1f;
+  font-family: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', system-ui,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(40% 36% at 50% 50%, rgba(10, 108, 255, 0.12), transparent 72%),
+    radial-gradient(24% 20% at 57% 45%, rgba(255, 194, 0, 0.07), transparent 70%),
+    #f5f5f7;
+}
+
+.hub-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+/* Papel: off-white quente, luz suave e grão (feTurbulence) bem fraco. */
+.hub-papel {
+  background-color: #fbf9f4;
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .32 0 0 0 0 .26 0 0 0 0 .18 0 0 0 .28 -.1'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E"),
+    linear-gradient(165deg, #fffdf9 0%, #f8f5ee 60%, #f3efe6 100%);
+  background-size:
+    160px 160px,
+    100% 100%;
+}
+
+/* ── Repouso ─────────────────────────────────────────────────────────── */
+
+.hub-palco {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+/* Anéis: svg de 1px no centro, coordenadas relativas ao centro. Atrás (z 1) e na frente (z 3) do logo. */
+.hub-linhas {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.hub-linhas--atras {
+  z-index: 1;
+}
+
+.hub-linhas--frente {
+  z-index: 3;
+}
+
+.hub-trilho {
+  fill: none;
+  stroke: #23304f;
+  stroke-width: 1;
+  stroke-linecap: round;
+}
+
+.hub-trilho--0 {
+  stroke-opacity: 0.07;
+  filter: url(#hub-desfoque);
+}
+
+.hub-trilho--1 {
+  stroke-opacity: 0.12;
+  filter: url(#hub-desfoque);
+}
+
+.hub-trilho--2 {
+  stroke-opacity: 0.2;
+}
+
+.hub-trilho--3 {
+  stroke-opacity: 0.3;
+}
+
+.hub-selo {
+  --frente: 0;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46px;
+  height: 46px;
+  margin: -23px 0 0 -23px;
+  pointer-events: none;
+  will-change: transform, filter, opacity;
+}
+
+/* Ícone de app (squircle iOS). --frente (0 atrás … 1 na frente) reforça sombra e brilho. */
+.hub-app {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 23%;
+  box-shadow:
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 1px 2px rgba(16, 32, 96, calc(0.06 + 0.1 * var(--frente))),
+    0 calc(4px + 8px * var(--frente)) calc(10px + 14px * var(--frente)) -6px
+      rgba(16, 32, 96, calc(0.14 + 0.3 * var(--frente)));
+}
+
+.hub-app::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(120% 80% at 28% 0%, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 55%);
+  opacity: calc(0.15 + 0.85 * var(--frente));
+  pointer-events: none;
+}
+
+.hub-app img {
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hub-app--ml {
+  background: #ffe600;
+}
+
+.hub-app--ml img {
+  width: 82%;
+}
+
+.hub-app--shopee {
+  background: linear-gradient(160deg, #f8643e, #ee4d2d 55%, #e33f1f);
+}
+
+/* Sacola oficial (recortada, sem a palavra) em branco sobre o laranja, como o ícone do app. */
+.hub-app--shopee img {
+  width: 54%;
+  filter: brightness(0) invert(1);
+}
+
+/* O SVG oficial do TikTok já é o ícone inteiro (quadrado preto arredondado). */
+.hub-app--tiktok {
+  background: #000;
+}
+
+.hub-app--tiktok img {
+  width: 100%;
+}
+
+.hub-centro {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: var(--cartao-w);
+  height: var(--cartao-h);
+  margin: auto;
+}
+
+/* Sombra/brilho flutuando sob o cartão (respira ao contrário dele). */
+.hub-sombra-logo {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  bottom: -34px;
+  height: 28px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(20, 40, 110, 0.24), rgba(20, 40, 110, 0));
+  filter: blur(6px);
+  pointer-events: none;
+}
+
+.hub-respira {
+  width: 100%;
+  height: 100%;
+}
+
+.hub-logo {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 30px 40px;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 36px;
+  background: rgba(255, 255, 255, 0.72);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(16, 32, 96, 0.05),
+    0 24px 60px -24px rgba(16, 32, 96, 0.3);
+  cursor: pointer;
+  outline: none;
+  transition: box-shadow 0.3s ease;
+}
+
+.hub-logo:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(16, 32, 96, 0.06),
+    0 30px 70px -24px rgba(16, 32, 96, 0.38);
+}
+
+.hub-logo:focus-visible {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 24px 60px -24px rgba(16, 32, 96, 0.3),
+    var(--anel);
+}
+
+.hub-logo[aria-disabled='true'] {
+  cursor: default;
+}
+
+.hub-logo img,
+.hub-face--verso img {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* ── Aberto: carta → folha → cartões impressos ───────────────────────── */
+
+.hub-aberto {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+}
+
+.hub-aberto[inert] {
+  pointer-events: none;
+}
+
+/* Carta dobrada em três, do tamanho do cartão do logo. A perspectiva fica aqui (raiz 3D). */
+.hub-carta {
+  position: absolute;
+  inset: 0;
+  width: var(--cartao-w);
+  height: var(--cartao-h);
+  margin: auto;
+  perspective: 1400px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hub-carta-sombra {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 4px;
+  box-shadow:
+    0 1px 1px rgba(50, 35, 15, 0.08),
+    0 6px 12px -2px rgba(50, 35, 15, 0.12),
+    0 22px 40px -10px rgba(30, 25, 60, 0.22),
+    0 50px 80px -30px rgba(30, 25, 60, 0.26);
+}
+
+.hub-folha3d {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+}
+
+.hub-face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.hub-face--meio {
+  -webkit-backface-visibility: visible;
+  backface-visibility: visible;
+}
+
+.hub-aba {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 100%;
+  transform-style: preserve-3d;
+}
+
+.hub-aba--cima {
+  bottom: 100%;
+  transform-origin: 50% 100%;
+}
+
+.hub-aba--baixo {
+  top: 100%;
+  transform-origin: 50% 0;
+}
+
+/* Canto arredondado só na borda livre de cada aba; a dobra é reta. */
+.hub-aba--cima .hub-face--frente {
+  border-radius: 4px 4px 0 0;
+}
+
+.hub-aba--baixo .hub-face--frente {
+  border-radius: 0 0 4px 4px;
+}
+
+.hub-face--verso {
+  transform: rotateX(180deg);
+}
+
+.hub-aba--cima .hub-face--verso {
+  display: grid;
+  place-items: center;
+  padding: 30px 40px;
+  border-radius: 0 0 4px 4px;
+}
+
+.hub-aba--baixo .hub-face--verso {
+  border-radius: 4px 4px 0 0;
+}
+
+/* Luz na face interna enquanto a aba está inclinada (mais escura perto da dobra). */
+.hub-sombreado {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.hub-aba--cima .hub-sombreado {
+  background: linear-gradient(to top, rgba(55, 40, 20, 0.5), rgba(55, 40, 20, 0.16) 45%, rgba(55, 40, 20, 0.08));
+}
+
+.hub-aba--baixo .hub-sombreado {
+  background: linear-gradient(to bottom, rgba(55, 40, 20, 0.5), rgba(55, 40, 20, 0.16) 45%, rgba(55, 40, 20, 0.08));
+}
+
+.hub-aba--cima .hub-sombreado--verso {
+  background: linear-gradient(to bottom, rgba(55, 40, 20, 0.3), rgba(55, 40, 20, 0.1));
+}
+
+/* Vincos no painel do meio: somem quando a folha planifica. */
+.hub-vinco {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 26%;
+  pointer-events: none;
+}
+
+.hub-vinco--cima {
+  top: 0;
+  background:
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0) 2px),
+    linear-gradient(to bottom, rgba(55, 40, 20, 0.2), rgba(55, 40, 20, 0));
+}
+
+.hub-vinco--baixo {
+  bottom: 0;
+  background:
+    linear-gradient(to top, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0) 2px),
+    linear-gradient(to top, rgba(55, 40, 20, 0.2), rgba(55, 40, 20, 0));
+}
+
+/* Folha plana: nasce do tamanho da carta aberta e cresce até cobrir a tela. */
+.hub-folha {
+  position: absolute;
+  inset: 0;
+  width: var(--cartao-w);
+  height: calc(var(--cartao-h) * 3);
+  margin: auto;
+  border-radius: 4px;
+  opacity: 0;
+  box-shadow:
+    0 1px 1px rgba(50, 35, 15, 0.08),
+    0 6px 12px -2px rgba(50, 35, 15, 0.12),
+    0 22px 40px -10px rgba(30, 25, 60, 0.2),
+    0 50px 80px -30px rgba(30, 25, 60, 0.22);
+}
+
+.hub-aberto--simples .hub-folha {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.hub-voltar {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 16px 0 10px;
+  border: 0;
+  border-radius: 20px;
+  background: rgba(60, 45, 25, 0.06);
+  color: var(--tinta);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  outline: none;
+  opacity: 0;
+  transition:
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.hub-voltar svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-voltar:hover {
+  background: rgba(60, 45, 25, 0.1);
+}
+
+.hub-voltar:focus-visible {
+  box-shadow: var(--anel);
+}
+
+.hub-cartoes {
+  position: relative;
+  display: flex;
+  gap: 24px;
+  padding: 24px;
+}
+
+/* Cartões "impressos" na folha; ao passar o mouse, sobem como um cartão de papel. */
+.hub-cartao {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+  width: 232px;
+  height: 264px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 28px;
+  background: rgba(255, 255, 255, 0.5);
+  box-shadow: inset 0 0 0 1px rgba(80, 60, 30, 0.08);
+  color: var(--tinta);
+  cursor: pointer;
+  outline: none;
+  opacity: 0;
+  transition:
+    translate 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    scale 0.15s ease,
+    background-color 0.3s ease,
+    box-shadow 0.3s ease;
+}
+
+.hub-cartao:hover,
+.hub-cartao:focus-visible {
+  translate: 0 -6px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow:
+    inset 0 0 0 1px rgba(80, 60, 30, 0.06),
+    0 1px 2px rgba(50, 35, 15, 0.06),
+    0 18px 36px -14px rgba(40, 30, 60, 0.28);
+}
+
+.hub-cartao:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px rgba(80, 60, 30, 0.06),
+    0 18px 36px -14px rgba(40, 30, 60, 0.28),
+    var(--anel);
+}
+
+.hub-cartao:active {
+  scale: 0.98;
+}
+
+.hub-cartao-icone {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 84px;
+  height: 84px;
+  border-radius: 26px;
+  background: linear-gradient(160deg, #eef4ff, #dce8ff);
+  color: var(--azul);
+}
+
+.hub-cartao-icone svg {
+  width: 48px;
+  height: 48px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-cartao-titulo {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.hub-cartao-seta {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(10, 92, 255, 0.08);
+  color: var(--azul);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
+}
+
+.hub-cartao-seta svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-cartao:hover .hub-cartao-seta,
+.hub-cartao:focus-visible .hub-cartao-seta {
+  opacity: 1;
+  transform: none;
+}
+
+/* ── Telas estreitas: cartões empilham em linhas ─────────────────────── */
+
+@media (max-width: 719px) {
+  .hub-cartoes {
+    flex-direction: column;
+    gap: 14px;
+    width: min(100%, 440px);
+    padding: 80px 20px 24px;
+  }
+
+  .hub-cartao {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 18px;
+    width: 100%;
+    height: 92px;
+    padding: 0 20px;
+    border-radius: 24px;
+  }
+
+  .hub-cartao-icone {
+    width: 56px;
+    height: 56px;
+    border-radius: 18px;
+  }
+
+  .hub-cartao-icone svg {
+    width: 34px;
+    height: 34px;
+  }
+
+  .hub-cartao-titulo {
+    font-size: 17px;
+    text-align: left;
+  }
+
+  .hub-cartao-seta {
+    top: 50%;
+    margin-top: -14px;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-cartao,
+  .hub-cartao-seta {
+    transition:
+      opacity 0.2s ease,
+      background-color 0.2s ease,
+      box-shadow 0.2s ease;
+  }
+
+  .hub-cartao:hover,
+  .hub-cartao:focus-visible,
+  .hub-cartao:active {
+    translate: none;
+    scale: none;
+  }
+
+  .hub-cartao-seta {
+    transform: none;
+  }
+}
+
+/* ── Escolha do operador: o cartão vira um painel de papel ───────────── */
+
+.hub-cartoes,
+.hub-escolha {
+  grid-area: 1 / 1;
+}
+
+.hub-escolha {
+  position: relative;
+  z-index: 2;
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100% - 96px);
+  overflow: auto;
+  padding: 28px 28px 32px;
+  border-radius: 32px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    inset 0 0 0 1px rgba(80, 60, 30, 0.06),
+    0 1px 2px rgba(50, 35, 15, 0.06),
+    0 30px 70px -24px rgba(40, 30, 60, 0.32);
+  color: var(--tinta);
+  opacity: 0; /* o efeito de abertura mostra */
+  transform-origin: 50% 50%;
+}
+
+/* Conteúdo entra depois que o painel chega ao tamanho (sem texto esticado no FLIP). */
+.hub-escolha-conteudo > *,
+.hub-pessoa {
+  opacity: 0;
+}
+
+.hub-escolha-topo {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.hub-escolha-voltar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(60, 45, 25, 0.06);
+  color: var(--tinta);
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.hub-escolha-voltar svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-escolha-voltar:hover {
+  background: rgba(60, 45, 25, 0.1);
+}
+
+.hub-escolha-voltar:focus-visible {
+  box-shadow: var(--anel);
+}
+
+.hub-escolha-icone {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+}
+
+.hub-escolha-icone svg {
+  width: 32px;
+  height: 32px;
+}
+
+.hub-escolha-textos h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.hub-escolha-textos p {
+  margin: 2px 0 0;
+  color: #6e6a62;
+  font-size: 15px;
+}
+
+.hub-escolha-vazio,
+.hub-escolha-erro {
+  margin: 24px 0 0;
+  font-size: 15px;
+  text-align: center;
+}
+
+.hub-escolha-vazio {
+  color: #6e6a62;
+}
+
+.hub-escolha-erro {
+  color: #d70015;
+}
+
+.hub-pessoas {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px 8px;
+  margin: 28px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Operador: círculo com a inicial + nome; levanta ao passar o mouse, como os cartões. */
+.hub-pessoa {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 104px;
+  padding: 12px 4px 10px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--tinta);
+  cursor: pointer;
+  outline: none;
+  transition:
+    translate 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    scale 0.15s ease,
+    background-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.hub-pessoa-inicial {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--tom-fundo);
+  color: var(--tom-tinta);
+  font-size: 26px;
+  font-weight: 650;
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 6px 14px -8px rgba(40, 30, 60, 0.35);
+  transition: box-shadow 0.25s ease;
+}
+
+.hub-pessoa-nome {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-pessoa:hover,
+.hub-pessoa:focus-visible {
+  translate: 0 -4px;
+  background: rgba(60, 45, 25, 0.04);
+}
+
+.hub-pessoa:hover .hub-pessoa-inicial,
+.hub-pessoa:focus-visible .hub-pessoa-inicial {
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 12px 22px -10px rgba(40, 30, 60, 0.45);
+}
+
+.hub-pessoa:focus-visible {
+  box-shadow: var(--anel);
+}
+
+.hub-pessoa:active {
+  scale: 0.96;
+}
+
+.hub-escolha[aria-busy='true'] .hub-pessoa {
+  cursor: progress;
+}
+
+@media (max-width: 719px) {
+  .hub-escolha {
+    padding: 20px 16px 24px;
+    border-radius: 26px;
+  }
+
+  .hub-pessoa {
+    width: 92px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-pessoa {
+    transition:
+      background-color 0.2s ease,
+      box-shadow 0.2s ease;
+  }
+
+  .hub-pessoa:hover,
+  .hub-pessoa:focus-visible,
+  .hub-pessoa:active {
+    translate: none;
+    scale: none;
+  }
+}
+
+/* ── Voltando de uma ferramenta: Hub já aberto, tudo no lugar ────────── */
+
+.hub-aberto--pronto .hub-folha {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  opacity: 1;
+}
+
+.hub-aberto--pronto .hub-cartao,
+.hub-aberto--pronto .hub-voltar {
+  opacity: 1;
+}

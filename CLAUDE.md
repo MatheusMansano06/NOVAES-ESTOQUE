@@ -15,14 +15,14 @@ Sistema web moderno para processamento de Notas Fiscais Eletrônicas (NF-e) com 
 ```
 backend/app/
 ├── main.py          # só monta o app (rotas + middlewares + frontend)
-├── seguranca.py     # login por PIN, sessão assinada, rotas públicas
+├── seguranca.py     # sessão assinada (sem PIN: anônimo = operador)
 ├── rotas/<area>.py  # handlers por área; compartilhado em rotas/comum.py
 ├── integracoes/     # mercado_livre.py, olist.py, shopee.py
 ├── central/         # Central de Devoluções
 ├── models.py · jobs.py · utils/
 ```
 Rota nova: no módulo da área, usando `Route` de `app.rotas.comum` (roda em thread).
-Rota chamada por fora (webhook/callback) precisa entrar nas públicas de `seguranca.py`.
+Sem PIN/login (decisão 11/12/2026): sem cookie a API trata como operador anônimo; rota só-master usa `_request_eh_master`.
 Criou/removeu rota de propósito: `python -m tests.test_rotas_registradas` regenera o retrato.
 
 ### Frontend

@@ -17,9 +17,8 @@ import { ConferenciaNcm } from './components/ConferenciaNcm'
 import { PaginaClassificacaoTipos, PaginaFiscalMlOlist } from './components/DashboardProdutos'
 import { CalculadoraTikTok } from './components/CalculadoraTikTok'
 import { CentralDevolucoes } from './central/CentralDevolucoes'
-import { PlataformaSelecao, type Platform, LogoMercadoLivre, LogoShopee, LogoOperacao } from './components/PlataformaSelecao'
-import { TelaLogin } from './components/TelaLogin'
-import { TelaDefinirPin } from './components/TelaDefinirPin'
+import { type Platform } from './components/PlataformaSelecao'
+import { HubNVS, type DestinoHub, type OperadorHub } from './components/HubNVS'
 import { DashboardShopee } from './components/DashboardShopee'
 import './platform-theme.css'
 import './dashboard-shopee.css'
@@ -126,12 +125,6 @@ interface OlistStatus {
   url_autorizacao?: string | null
 }
 
-interface OperadorOption {
-  id: number
-  nome: string
-  ativo: number
-}
-
 interface ContaMLData {
   nome?: string
   nickname?: string
@@ -225,23 +218,25 @@ function ContaMLCard() {
 function App() {
   // Estados de navegação
   const [operadorSessao, setOperadorSessaoState] = useState<OperadorSessao | null>(() => getOperadorSessao())
-  const [pagina, setPagina] = useState<Pagina>(() => (getOperadorSessao() ? 'inicial' : 'bemvindo'))
-  const [platform, setPlatform] = useState<Platform>(() => {
-    const saved = localStorage.getItem('platform-tab')
-    return (saved === 'ml' || saved === 'shopee' || saved === 'operacao') ? (saved as Platform) : 'ml'
-  })
-  // Porta de entrada: sem posto salvo, a primeira tela é a escolha da plataforma.
-  const [escolhendoPlataforma, setEscolhendoPlataforma] = useState(
-    () => !localStorage.getItem('platform-tab'),
-  )
+  const [pagina, setPagina] = useState<Pagina>('inicial')
+  // Fixa no ML: o Hub não tem mais seleção de plataforma (o 'platform-tab' antigo
+  // do localStorage deixava PCs presos no painel da Shopee).
+  const platform = 'ml' as Platform
+  // Tela que abriu o vínculo Olist (relacionamento_produto); pra onde voltar depois da subida.
+  const paginaAntesDoVinculo = useRef<Pagina>('full-operacoes')
+  // Porta de entrada: sempre o Hub NVS (PIN se não houver sessão, cartões se houver).
+  const [escolhendoPlataforma, setEscolhendoPlataforma] = useState(true)
+  // Voltando de uma ferramenta, o Hub já abre nos 3 cartões (sem órbita nem desdobrar); página nova: repouso.
+  const [hubJaAberto, setHubJaAberto] = useState(false)
+  const voltarAoHub = () => {
+    setHubJaAberto(true)
+    setEscolhendoPlataforma(true)
+  }
   const [notaSelecionada, setNotaSelecionada] = useState<NotaFiscal | null>(null)
   const [produtosNota, setProdutosNota] = useState<ItemNota[]>([])
-  const [operadoresDisponiveis, setOperadoresDisponiveis] = useState<OperadorOption[]>([])
-  const [operadoresLoading, setOperadoresLoading] = useState(false)
-  const [operadorSelecionadoId, setOperadorSelecionadoId] = useState('')
-  const [masterPin, setMasterPin] = useState('')
   const [loginLoading, setLoginLoading] = useState(false)
   const [loginErro, setLoginErro] = useState('')
+  const [operadoresHub, setOperadoresHub] = useState<OperadorHub[]>([])
 
   // Estados da página inicial
   const [file, setFile] = useState<File | null>(null)
@@ -378,37 +373,21 @@ function App() {
     setOperadorSessaoState(sessao)
   }
 
-  const carregarOperadores = async () => {
-    setOperadoresLoading(true)
-    setLoginErro('')
-    try {
-      const data = await fetchJsonNoCache(`${API_BASE}/api/operadores`)
-      const operadores = (data.operadores || []) as OperadorOption[]
-      setOperadoresDisponiveis(operadores)
-      setOperadorSelecionadoId((atual) => atual || (operadores[0] ? String(operadores[0].id) : ''))
-    } catch (err) {
-      console.error('Erro ao carregar operadores:', err)
-      setLoginErro('Não foi possível carregar os operadores.')
-    } finally {
-      setOperadoresLoading(false)
-    }
-  }
-
-  // O servidor confere o PIN e grava o cookie de sessão; o localStorage só guarda o nome para a tela.
-  const entrar = async (corpo: Record<string, unknown>) => {
+  // Sem PIN (adendo 2): o operador escolhido no Hub entra direto; o servidor grava o cookie de sessão e
+  // o localStorage só guarda o nome para a tela.
+  const entrarComoOperador = async (operadorId: number, depois: () => void) => {
     setLoginLoading(true)
     setLoginErro('')
     try {
       const res = await fetch(`${API_BASE}/api/sessao/entrar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(corpo),
+        body: JSON.stringify({ operador_id: operadorId }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.erro || 'Não foi possível entrar.')
-      salvarSessaoOperador({ operadorId: data.operadorId ?? null, operadorNome: data.operadorNome, role: data.role, trocarPin: data.trocarPin })
-      setMasterPin('')
-        setPagina('inicial')
+      salvarSessaoOperador({ operadorId: data.operadorId ?? null, operadorNome: data.operadorNome, role: data.role })
+      depois()
     } catch (err: any) {
       setLoginErro(err?.message || 'Não foi possível entrar.')
     } finally {
@@ -416,33 +395,40 @@ function App() {
     }
   }
 
-  const entrarComoOperador = () => {
-    if (!operadorSelecionadoId) return setLoginErro('Selecione um operador para continuar.')
-    entrar({ operador_id: Number(operadorSelecionadoId) })
-  }
-
-  const entrarComoMaster = () => {
-    if (!masterPin.trim()) return setLoginErro('Digite o PIN do master.')
-    entrar({ master: true, pin: masterPin })
-  }
-
+  // Perfil do shell → "trocar operador": sai da sessão e volta ao Hub em repouso.
   const trocarOperador = () => {
     fetch(`${API_BASE}/api/sessao/sair`, { method: 'POST' }).catch(() => {})
     salvarSessaoOperador(null)
-    setPagina('bemvindo')
-    setMasterPin('')
+    voltarAoHub()
     setLoginErro('')
   }
 
+  // 401 (não deveria mais acontecer: sem cookie a API trata como operador anônimo) → Hub em repouso.
   useEffect(() => {
-    const voltarAoLogin = () => {
+    const sessaoCaiu = () => {
       salvarSessaoOperador(null)
-      setPagina('bemvindo')
-      setLoginErro('Sua sessão expirou. Entre novamente.')
+      setHubJaAberto(false)
+      setEscolhendoPlataforma(true)
     }
-    window.addEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoLogin)
-    return () => window.removeEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoLogin)
+    window.addEventListener(EVENTO_SESSAO_EXPIRADA, sessaoCaiu)
+    return () => window.removeEventListener(EVENTO_SESSAO_EXPIRADA, sessaoCaiu)
   }, [])
+
+  // Hub na tela: nomes dos operadores ativos (só vêm da API) para a escolha ao abrir uma ferramenta.
+  useEffect(() => {
+    if (!escolhendoPlataforma) return
+    let vivo = true
+    // credentials explícito: no 1º render este efeito roda antes do wrapper de fetch logo abaixo.
+    fetch(`${API_BASE}/api/operadores`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (vivo && d) setOperadoresHub((d.operadores || []).map((o: OperadorHub) => ({ id: o.id, nome: o.nome })))
+      })
+      .catch(() => {})
+    return () => {
+      vivo = false
+    }
+  }, [escolhendoPlataforma])
 
   useEffect(() => {
     const originalFetch = window.fetch.bind(window)
@@ -473,12 +459,6 @@ function App() {
       // silencioso para nao travar a interface
     }
   }
-
-  useEffect(() => {
-    if (!operadorSessao || pagina === 'bemvindo') {
-      carregarOperadores()
-    }
-  }, [operadorSessao, pagina])
 
   // Carregar notas ao iniciar
   useEffect(() => {
@@ -816,6 +796,7 @@ function App() {
     setMostrarManual(false)
     setModalOpen(false)
     setNotaDetalheAberta(null)
+    paginaAntesDoVinculo.current = pagina
     setPagina('relacionamento_produto')
     loadNotas()
     loadDivergencias()
@@ -945,6 +926,7 @@ function App() {
     setSugestoesSKU([])
     setMostrarManual(false)
     setNotaDetalheAberta(null)
+    paginaAntesDoVinculo.current = pagina
     setPagina('relacionamento_produto')
   }
 
@@ -1372,12 +1354,13 @@ function App() {
     }
   }
 
-  // Recarrega notas/divergências e volta pra home com o modal da nota atualizado.
+  // Recarrega notas/divergências e volta pra tela de onde o vínculo saiu (Separação FULL ou
+  // Entrada de Produtos, que reabre o modal da nota atualizado) — nunca pro painel antigo.
   // Compartilhado entre a subida normal (handleVincular) e o balanço (handleBalancear).
   const recarregarAposSubida = async () => {
     await loadNotas()
     await loadDivergencias()
-    setPagina('inicial')
+    setPagina(paginaAntesDoVinculo.current)
     setModalDetalhesNFAberto(false)
     setAbaDetalhe('conferencia')
     // Reabrir o modal com a nota ATUALIZADA da API (nao a versao antiga em
@@ -1663,117 +1646,23 @@ function App() {
     },
   ]
 
-  const navGroupsRaw: ShellNavGroup[] = [
-    // === DASHBOARD (PRINCIPAL) ===
+  const navGroups: ShellNavGroup[] = [
     {
-      label: 'Dashboard',
+      label: 'NVS',
       items: [
-        { key: 'dashboard', label: 'Dashboard', icon: 'dashboard', active: pagina === 'inicial', onClick: () => setPagina('inicial') },
-        { key: 'notas', label: 'Notas fiscais', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
-        { key: 'full-sep', label: 'FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
-        { key: 'fornecedores', label: 'Fornecedores', icon: 'users', active: pagina === 'fornecedores', onClick: () => setPagina('fornecedores') },
-      ],
-    },
-    // === MARKETPLACE ===
-    {
-      label: 'Marketplace',
-      items: [
-        { key: 'anuncios', label: 'Anuncios ML', icon: 'megaphone', active: pagina === 'anuncios', onClick: () => setPagina('anuncios') },
-        { key: 'divergencia-dimensoes', label: 'Medidas ML', icon: 'warning', active: pagina === 'divergencia-dimensoes', onClick: () => setPagina('divergencia-dimensoes') },
-        { key: 'negociacao-shopee', label: 'Negociação Shopee', icon: 'receipt', active: pagina === 'negociacao-shopee', onClick: () => setPagina('negociacao-shopee') },
-      ],
-    },
-    // === FERRAMENTAS ===
-    {
-      label: 'Ferramentas',
-      items: [
-        { key: 'garimpador', label: 'Garimpador', icon: 'search', active: pagina === 'garimpador', onClick: () => setPagina('garimpador') },
-        { key: 'calculadora-tiktok', label: 'Calculadora TikTok', icon: 'receipt', active: pagina === 'calculadora-tiktok', onClick: () => setPagina('calculadora-tiktok') },
-        { key: 'conferencia-ncm', label: 'Conferência NCM', icon: 'warning', active: pagina === 'conferencia-ncm', onClick: () => setPagina('conferencia-ncm') },
-        { key: 'classificacao-tipos', label: 'Classificação Simples x Kit', icon: 'dashboard', active: pagina === 'classificacao-tipos', onClick: () => setPagina('classificacao-tipos') },
-        { key: 'fiscal-ml-olist', label: 'Fiscal ML x Olist', icon: 'sync', active: pagina === 'fiscal-ml-olist', onClick: () => setPagina('fiscal-ml-olist') },
-      ],
-    },
-    // === ARQUIVADOS ===
-    // Projetos pausados em 15/07/2026 e religados a pedido. O backend deles
-    // nunca saiu do ar — só a tela tinha sido tirada da navegação.
-    {
-      label: 'Arquivados',
-      items: [
-        { key: 'lista-compra', label: 'Lista de Compra', icon: 'receipt', active: pagina === 'lista-compra', onClick: () => setPagina('lista-compra') },
-        { key: 'radar-full', label: 'Radar de Envio', icon: 'radar', active: pagina === 'radar-full', onClick: () => setPagina('radar-full') },
-        { key: 'estoque-embalagens', label: 'Estoque de Embalagens', icon: 'box', active: pagina === 'estoque-embalagens', onClick: () => setPagina('estoque-embalagens') },
+        { key: 'devolucoes', label: 'Devoluções', icon: 'sync', active: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
+        { key: 'notas', label: 'Entrada de Produtos', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
+        { key: 'full-sep', label: 'Separação FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
       ],
     },
   ]
 
-  if (operadorSessao?.role === 'master') {
-    navGroupsRaw.push({
-      label: 'Gestao',
-      items: [
-        { key: 'operadores', label: 'Operadores', icon: 'users', active: pagina === 'operadores', onClick: () => setPagina('operadores') },
-      ],
+  // Operador escolhido no Hub: entra identificado (sem PIN) e abre a ferramenta.
+  const abrirDoHub = (destino: DestinoHub, operadorId: number) =>
+    entrarComoOperador(operadorId, () => {
+      setEscolhendoPlataforma(false)
+      setPagina(destino)
     })
-  }
-
-  // Filtrar navGroups: ML mostra anuncios/devolucoes, Shopee mostra só dashboard, Operacao mostra ferramentas/arquivados
-  const navGroups = navGroupsRaw.map((group): ShellNavGroup => {
-    if (group.label === 'Dashboard') {
-      // Dashboard aparece em todas, mas item diferente por platform
-      return {
-        ...group,
-        items: [
-          {
-            key: 'dashboard',
-            label: platform === 'ml' ? 'Dashboard ML' : platform === 'shopee' ? 'Dashboard Shopee' : 'Dashboard',
-            icon: 'dashboard',
-            active: pagina === 'inicial',
-            onClick: () => setPagina('inicial')
-          },
-          { key: 'notas', label: 'Notas fiscais', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
-          { key: 'fornecedores', label: 'Fornecedores', icon: 'users', active: pagina === 'fornecedores', onClick: () => setPagina('fornecedores') },
-          ...(platform === 'ml' ? [
-            { key: 'full-sep', label: 'FULL', icon: 'box' as const, badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') }
-          ] : [])
-        ]
-      }
-    }
-    if (group.label === 'Marketplace') {
-      return {
-        ...group,
-        items: group.items.filter(item => {
-          if (item.key === 'negociacao-shopee') return platform === 'shopee'
-          return platform === 'ml'
-        })
-      }
-    }
-    if (group.label === 'Arquivados') {
-      return {
-        ...group,
-        items: platform === 'operacao' ? group.items : []
-      }
-    }
-    if (group.label === 'Ferramentas') {
-      return {
-        ...group,
-        items: platform === 'operacao' ? group.items : []
-      }
-    }
-    return group
-  }).filter(group => group.items.length > 0)
-
-  const handlePlatformChange = (p: Platform) => {
-    setPlatform(p)
-    localStorage.setItem('platform-tab', p)
-    setEscolhendoPlataforma(false)
-    setPagina('inicial')
-  }
-
-  const brandLogoPorPlataforma: Record<Platform, ReactNode> = {
-    ml: <LogoMercadoLivre />,
-    shopee: <LogoShopee />,
-    operacao: <LogoOperacao />,
-  }
 
   const renderComShell = (title: string, subtitle: string, conteudo: ReactNode) => (
     <AppShell
@@ -1785,65 +1674,28 @@ function App() {
       profileSubtitle={operadorSessao?.role === 'master' ? 'Master conectado' : 'Operador conectado'}
       onProfileClick={operadorSessao ? trocarOperador : undefined}
       syncTimeLabel={fmtHora(ultimaSincronizacao)}
-      onTrocarPlataforma={() => setEscolhendoPlataforma(true)}
-      brandLogo={brandLogoPorPlataforma[platform]}
+      onTrocarPlataforma={voltarAoHub}
+      brandLogo={<img className="nvs-sidebar__brand-default" src="/assets/nvs-tech-logo.png" alt="NVS TECH" />}
     >
       {conteudo}
     </AppShell>
   )
 
-  if (operadorSessao?.trocarPin && pagina !== 'bemvindo') {
-    return (
-      <TelaDefinirPin
-        nome={operadorSessao.operadorNome}
-        onDefinido={() => salvarSessaoOperador({ ...operadorSessao, trocarPin: false })}
-        onSair={trocarOperador}
-      />
-    )
-  }
-
-  if (pagina === 'bemvindo') {
-    return (
-      <TelaLogin
-        operadores={operadoresDisponiveis}
-        operadorSelecionadoId={operadorSelecionadoId}
-        onSelecionarOperador={setOperadorSelecionadoId}
-        onEntrarComoOperador={entrarComoOperador}
-        masterPin={masterPin}
-        onMasterPinChange={setMasterPin}
-        onEntrarComoMaster={entrarComoMaster}
-        carregandoOperadores={operadoresLoading}
-        entrando={loginLoading}
-        erro={loginErro}
-      />
-    )
-  }
-
-  // Central de Devoluções: página própria em tela cheia, aberta pelo acesso rápido da seleção de plataforma.
-  if (pagina === 'central-devolucoes') {
-    return <CentralDevolucoes onVoltar={() => { setPagina('inicial'); setEscolhendoPlataforma(true) }} />
-  }
-
   if (escolhendoPlataforma) {
     return (
-      <PlataformaSelecao
-        onDevolucoes={() => setPagina('central-devolucoes')}
-        onEscolher={handlePlatformChange}
-        atual={localStorage.getItem('platform-tab') ? platform : null}
-        onSair={trocarOperador}
-        onAtalho={(destino) => {
-          setPlatform('operacao')
-          localStorage.setItem('platform-tab', 'operacao')
-          setEscolhendoPlataforma(false)
-          setPagina(destino)
-        }}
-        operadorNome={operadorSessao?.operadorNome || 'NVS Tech'}
-        operadorCargo={operadorSessao?.role === 'master' ? 'Master' : 'Operador'}
-        mlConectado={Boolean(mlStatus?.autorizado)}
-        inboundsAtivos={inboundsAtivos.length}
-        fluxoOk={syncSaudavel}
+      <HubNVS
+        iniciarAberto={hubJaAberto}
+        entrando={loginLoading}
+        erro={loginErro}
+        operadores={operadoresHub}
+        onAbrir={abrirDoHub}
       />
     )
+  }
+
+  // Central de Devoluções: página própria em tela cheia, aberta pelo Hub.
+  if (pagina === 'central-devolucoes') {
+    return <CentralDevolucoes onVoltar={voltarAoHub} />
   }
 
   // O painel da Shopee é outro: gira em torno da saúde da conta, não do

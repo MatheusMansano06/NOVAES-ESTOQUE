@@ -8,7 +8,6 @@ export interface OperadorSessao {
   operadorId?: number | null
   operadorNome: string
   role: 'operador' | 'master'
-  trocarPin?: boolean
 }
 
 const api: AxiosInstance = axios.create({
@@ -38,7 +37,6 @@ export function getOperadorSessao(): OperadorSessao | null {
       operadorId: parsed.operadorId ?? null,
       operadorNome: String(parsed.operadorNome),
       role: parsed.role === 'master' ? 'master' : 'operador',
-      trocarPin: Boolean(parsed.trocarPin),
     }
   } catch {
     return null
