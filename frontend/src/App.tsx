@@ -126,12 +126,6 @@ interface OlistStatus {
   url_autorizacao?: string | null
 }
 
-interface OperadorOption {
-  id: number
-  nome: string
-  ativo: number
-}
-
 interface ContaMLData {
   nome?: string
   nickname?: string
@@ -234,10 +228,6 @@ function App() {
   const [escolhendoPlataforma, setEscolhendoPlataforma] = useState(true)
   const [notaSelecionada, setNotaSelecionada] = useState<NotaFiscal | null>(null)
   const [produtosNota, setProdutosNota] = useState<ItemNota[]>([])
-  const [operadoresDisponiveis, setOperadoresDisponiveis] = useState<OperadorOption[]>([])
-  const [operadoresLoading, setOperadoresLoading] = useState(false)
-  const [operadorSelecionadoId, setOperadorSelecionadoId] = useState('')
-  const [masterPin, setMasterPin] = useState('')
   const [loginLoading, setLoginLoading] = useState(false)
   const [loginErro, setLoginErro] = useState('')
 
@@ -376,22 +366,6 @@ function App() {
     setOperadorSessaoState(sessao)
   }
 
-  const carregarOperadores = async () => {
-    setOperadoresLoading(true)
-    setLoginErro('')
-    try {
-      const data = await fetchJsonNoCache(`${API_BASE}/api/operadores`)
-      const operadores = (data.operadores || []) as OperadorOption[]
-      setOperadoresDisponiveis(operadores)
-      setOperadorSelecionadoId((atual) => atual || (operadores[0] ? String(operadores[0].id) : ''))
-    } catch (err) {
-      console.error('Erro ao carregar operadores:', err)
-      setLoginErro('Não foi possível carregar os operadores.')
-    } finally {
-      setOperadoresLoading(false)
-    }
-  }
-
   // O servidor confere o PIN e grava o cookie de sessão; o localStorage só guarda o nome para a tela.
   const entrar = async (corpo: Record<string, unknown>) => {
     setLoginLoading(true)
@@ -405,8 +379,7 @@ function App() {
       const data = await res.json()
       if (!res.ok) throw new Error(data.erro || 'Não foi possível entrar.')
       salvarSessaoOperador({ operadorId: data.operadorId ?? null, operadorNome: data.operadorNome, role: data.role, trocarPin: data.trocarPin })
-      setMasterPin('')
-        setPagina('inicial')
+      setPagina('inicial')
       setEscolhendoPlataforma(true)
     } catch (err: any) {
       setLoginErro(err?.message || 'Não foi possível entrar.')
@@ -415,21 +388,10 @@ function App() {
     }
   }
 
-  const entrarComoOperador = () => {
-    if (!operadorSelecionadoId) return setLoginErro('Selecione um operador para continuar.')
-    entrar({ operador_id: Number(operadorSelecionadoId) })
-  }
-
-  const entrarComoMaster = () => {
-    if (!masterPin.trim()) return setLoginErro('Digite o PIN do master.')
-    entrar({ master: true, pin: masterPin })
-  }
-
   const trocarOperador = () => {
     fetch(`${API_BASE}/api/sessao/sair`, { method: 'POST' }).catch(() => {})
     salvarSessaoOperador(null)
     setPagina('bemvindo')
-    setMasterPin('')
     setLoginErro('')
   }
 
@@ -472,12 +434,6 @@ function App() {
       // silencioso para nao travar a interface
     }
   }
-
-  useEffect(() => {
-    if (!operadorSessao || pagina === 'bemvindo') {
-      carregarOperadores()
-    }
-  }, [operadorSessao, pagina])
 
   // Carregar notas ao iniciar
   useEffect(() => {
