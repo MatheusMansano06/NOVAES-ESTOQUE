@@ -40,6 +40,8 @@ class Conferencia(Base):
     # Preenchido quando o operador clica em lançar: trava o segundo clique (estoque em dobro).
     estoque_lancado_em = Column(DateTime)
     estoque_resultado = Column(JSON)
+    # Reserva do lançamento em andamento: dois cliques/abas não lançam juntos (vence após PRAZO_LANCANDO).
+    estoque_lancando_em = Column(DateTime)
 
 
 class Evidencia(Base):

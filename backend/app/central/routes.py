@@ -24,6 +24,7 @@ from app.central.financeiro import custos
 from app.central.mediacoes import servico as mediacoes
 from app.central.mercado_livre.sincronizar import sincronizar as sincronizar_ml
 from app.central.olist import servico as olist
+from app.central.olist import client as olist_client
 from app.central.operacao import servico as operacao
 from app.central import respostas_prontas
 from app.central import retirada_full
@@ -35,7 +36,8 @@ from app.central.tiktok.sincronizar import sincronizar as sincronizar_tiktok
 Base.metadata.create_all(engine)
 _COLUNAS_NOVAS = {"conferencias": (("chamado_resultado", "VARCHAR(20)"), ("chamado_valor_recuperado", "FLOAT"),
                                    ("chamado_resultado_em", "TIMESTAMP"), ("garantia", "BOOLEAN NOT NULL DEFAULT FALSE"),
-                                   ("garantia_em", "TIMESTAMP"))}
+                                   ("garantia_em", "TIMESTAMP"), ("estoque_lancando_em", "TIMESTAMP")),
+                 "retiradas_full": (("situacao", "VARCHAR(20)"), ("detalhe", "TEXT"))}
 with engine.begin() as _conn:
     for _tabela, _novas in _COLUNAS_NOVAS.items():
         _existentes = {c["name"] for c in inspect(_conn).get_columns(_tabela)}
@@ -60,8 +62,12 @@ def _rota(caminho: str, fn, metodo: str = "GET") -> Route:
     async def handler(request: Request) -> Response:
         try:
             dados = await fn(request)
+        except conferencia.LancamentoIncerto as e:
+            return _json({"detail": str(e), "erro": str(e), "incerto": True, "movimento": e.movimento}, 409)
         except conferencia.Travada as e:
             return _json({"detail": str(e)}, 409)
+        except olist_client.OlistIncerto as e:
+            return _json({"erro": str(e), "incerto": True}, 409)
         except LookupError as e:
             return _json({"detail": str(e)}, 404)
         except ValueError as e:
@@ -177,8 +183,10 @@ async def conferencia_registrar(request: Request):
 
 async def conferencia_lancar_estoque(request: Request):
     """Clique do operador. via_olist: já fez o "devolver produtos" na Olist (estoque no Geral + NF)."""
-    via_olist = (await _corpo(request)).get("via_olist") is True
-    return await run_in_threadpool(conferencia.lancar_estoque, _id(request), via_olist)
+    corpo = await _corpo(request)
+    # incerto: "foi" | "nao_foi" — o operador conferiu na Olist o lançamento que ficou sem resposta.
+    return await run_in_threadpool(conferencia.lancar_estoque, _id(request), corpo.get("via_olist") is True,
+                                   corpo.get("incerto"))
 
 
 async def conferencia_chamado_manual(request: Request):

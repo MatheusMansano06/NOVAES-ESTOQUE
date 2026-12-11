@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO
 
-from sqlalchemy import or_, select
+import httpx
+from sqlalchemy import or_, select, update
 
 from app.central.devolucoes import servico as devolucoes
 from app.central.devolucoes.modelo import Devolucao
@@ -14,6 +15,7 @@ from app.central.devolucoes.servico import publico
 from app.central.financeiro.custos import custo_do_sku, custo_na_data
 from app.central.mercado_livre import acoes as ml_acoes
 from app.central.olist import servico as olist
+from app.central.olist.client import MSG_INCERTO, eh_incerto
 from app.central.operacao.regras import FINAIS
 from app.central.db import UPLOADS, Sessao
 
@@ -161,6 +163,17 @@ def buscar(codigo: str, etiqueta: str | None = None) -> list[dict]:
 
 class Travada(Exception):
     """Ação que já aconteceu na Olist e não pode ser refeita nem alterada."""
+
+
+class LancamentoIncerto(Travada):
+    """Um lançamento ficou sem resposta da Olist: só segue depois que o operador confere e diz se entrou."""
+
+    def __init__(self, msg: str, movimento: str | None = None):
+        super().__init__(msg)
+        self.movimento = movimento
+
+
+PRAZO_LANCANDO = timedelta(minutes=10)  # reserva de um lançamento que morreu no meio vence depois disto
 
 
 def _custo_seguro(sku: str | None) -> float | None:
@@ -362,9 +375,27 @@ def _movimentos(lanc: dict, via_olist: bool) -> list[tuple[str, str]]:
     return [(lanc["deposito"], lanc["tipo"])]
 
 
-def lancar_estoque(devolucao_id: int, via_olist: bool = False) -> list[dict]:
+def _salvar_resultado(devolucao_id: int, resultado: list[dict]) -> None:
+    """Grava o progresso a cada movimento: se o próximo falhar (ou o processo cair), o feito não repete."""
+    with Sessao.begin() as s:
+        s.execute(update(Conferencia).where(Conferencia.devolucao_id == devolucao_id)
+                  .values(estoque_resultado=[dict(r, feitos=list(r.get("feitos") or [])) for r in resultado]))
+
+
+def _reservar_lancamento(devolucao_id: int, agora: datetime) -> bool:
+    """UPDATE atômico: dois cliques (ou abas) nunca lançam ao mesmo tempo. True só para quem pegou."""
+    with Sessao.begin() as s:
+        return s.execute(update(Conferencia).where(
+            Conferencia.devolucao_id == devolucao_id, Conferencia.estoque_lancado_em.is_(None),
+            or_(Conferencia.estoque_lancando_em.is_(None), Conferencia.estoque_lancando_em < agora - PRAZO_LANCANDO),
+        ).values(estoque_lancando_em=agora)).rowcount == 1
+
+
+def lancar_estoque(devolucao_id: int, via_olist: bool = False, incerto: str | None = None) -> list[dict]:
     """Executa na Olist os lançamentos decididos na conferência. Só roda por clique do operador.
-    via_olist: o operador já fez o "devolver produtos" da Olist (que devolve ao Geral e gera a NF)."""
+    via_olist: o operador já fez o "devolver produtos" da Olist (que devolve ao Geral e gera a NF).
+    incerto: "foi" | "nao_foi" — resposta do operador a um lançamento que ficou sem resposta da Olist."""
+    agora = _agora()
     with Sessao.begin() as s:
         d = s.get(Devolucao, devolucao_id)
         conf = d and s.scalar(select(Conferencia).filter_by(devolucao_id=d.id))
@@ -372,46 +403,92 @@ def lancar_estoque(devolucao_id: int, via_olist: bool = False) -> list[dict]:
             raise LookupError(f"Devolução {devolucao_id} ainda não foi conferida")
         if conf.estoque_lancado_em:
             raise Travada(f"Estoque já lançado em {conf.estoque_lancado_em:%d/%m/%Y %H:%M}.")
-        if via_olist and not _pedido_com_nota(d).get("nota_devolucao"):
-            olist.sincronizar_notas_devolucao(dias=2)  # o índice atualiza a cada 10 min; pode ter acabado de devolver
-            if not _pedido_com_nota(d).get("nota_devolucao"):
-                raise ValueError("A Olist ainda não mostra a NF de devolução desta venda. "
-                                 "Faça o \"devolver produtos\" na nota de venda e tente de novo.")
-        anteriores = conf.estoque_resultado or []
-        quantidade = sum(i.get("quantidade") or 0 for i in d.itens) or 1
-        vendido = _produto_vendido(d) if any(l["sku"] == "vendido" for l in conf.lancamentos) else None
-        recebido = None
-        if any(l["sku"] == "recebido" for l in conf.lancamentos):
-            pid = olist.produto_por_sku(conf.sku_recebido)
-            if not pid:
-                raise ValueError(f"SKU recebido {conf.sku_recebido!r} não existe na Olist.")
-            recebido = (pid, conf.sku_recebido)
+    if not _reservar_lancamento(devolucao_id, agora):
+        raise Travada("O estoque desta devolução está sendo lançado em outra tela. Aguarde e atualize.")
+    try:
+        return _lancar(devolucao_id, via_olist, incerto)
+    finally:
+        with Sessao.begin() as s:
+            s.execute(update(Conferencia).where(Conferencia.devolucao_id == devolucao_id,
+                                                Conferencia.estoque_lancando_em == agora)
+                      .values(estoque_lancando_em=None))
 
-        resultado = []
-        for n, lanc in enumerate(conf.lancamentos):
-            if n < len(anteriores) and anteriores[n]["ok"]:
-                resultado.append(anteriores[n])  # já feito numa tentativa anterior: não repetir
-                continue
-            produto_id, sku = vendido if lanc["sku"] == "vendido" else recebido
-            item = {**lanc, "sku_olist": sku, "produto_id": produto_id, "quantidade": quantidade,
-                    "pela_olist": via_olist and lanc["sku"] == "vendido" and lanc["tipo"] == "E"}
-            # Kit lança por componente; o que já foi feito numa tentativa anterior não repete.
-            feitos = list(anteriores[n].get("feitos") or []) if n < len(anteriores) else []
-            try:
-                for pid, sku_peca, qtd in olist.pecas(produto_id, sku, quantidade):
-                    for deposito, tipo in _movimentos(lanc, via_olist):
-                        chave = f"{pid}:{deposito}:{tipo}"
-                        if chave in feitos or pid in feitos:  # pid solto = registro de antes da transferência
-                            continue
-                        olist.movimentar(pid, olist.deposito_id(deposito, d.plataforma), tipo, qtd, custo_do_sku(sku_peca),
-                                         f"Central de Devoluções: {d.plataforma} {d.id_externo} (classe {conf.classe})")
-                        feitos.append(chave)
-                resultado.append({**item, "ok": True, "feitos": feitos})
-            except RuntimeError as e:
-                resultado.append({**item, "ok": False, "erro": str(e), "feitos": feitos})
-                break
+
+def _lancar(devolucao_id: int, via_olist: bool, incerto: str | None) -> list[dict]:
+    with Sessao() as s:
+        d = s.get(Devolucao, devolucao_id)
+        conf = s.scalar(select(Conferencia).filter_by(devolucao_id=d.id))
+        lancamentos = list(conf.lancamentos)
+        anteriores = [dict(r) for r in (conf.estoque_resultado or [])]
+        classe, sku_recebido = conf.classe, conf.sku_recebido
+        s.expunge(d)
+
+    # Movimento que ficou sem resposta (ou em voo quando o processo caiu): o operador decide antes.
+    pendente = next((r for r in anteriores if r.get("incerto")), None)
+    if pendente:
+        if incerto not in ("foi", "nao_foi"):
+            raise LancamentoIncerto(f"{MSG_INCERTO} Movimento {pendente['incerto']} da devolução ficou sem "
+                                    "confirmação: diga se entrou na Olist antes de lançar de novo.",
+                                    pendente["incerto"])
+        if incerto == "foi":
+            pendente["feitos"] = list(pendente.get("feitos") or []) + [pendente["incerto"]]
+        del pendente["incerto"]
+        _salvar_resultado(devolucao_id, anteriores)
+
+    if via_olist and not _pedido_com_nota(d).get("nota_devolucao"):
+        olist.sincronizar_notas_devolucao(dias=2)  # o índice atualiza a cada 10 min; pode ter acabado de devolver
+        if not _pedido_com_nota(d).get("nota_devolucao"):
+            raise ValueError("A Olist ainda não mostra a NF de devolução desta venda. "
+                             "Faça o \"devolver produtos\" na nota de venda e tente de novo.")
+    quantidade = sum(i.get("quantidade") or 0 for i in d.itens) or 1
+    vendido = _produto_vendido(d) if any(l["sku"] == "vendido" for l in lancamentos) else None
+    recebido = None
+    if any(l["sku"] == "recebido" for l in lancamentos):
+        pid = olist.produto_por_sku(sku_recebido)
+        if not pid:
+            raise ValueError(f"SKU recebido {sku_recebido!r} não existe na Olist.")
+        recebido = (pid, sku_recebido)
+
+    resultado = []
+    for n, lanc in enumerate(lancamentos):
+        if n < len(anteriores) and anteriores[n]["ok"]:
+            resultado.append(anteriores[n])  # já feito numa tentativa anterior: não repetir
+            continue
+        produto_id, sku = vendido if lanc["sku"] == "vendido" else recebido
+        item = {**lanc, "sku_olist": sku, "produto_id": produto_id, "quantidade": quantidade,
+                "pela_olist": via_olist and lanc["sku"] == "vendido" and lanc["tipo"] == "E"}
+        # Kit lança por componente; o que já foi feito numa tentativa anterior não repete.
+        feitos = list(anteriores[n].get("feitos") or []) if n < len(anteriores) else []
+        atual = {**item, "ok": False, "feitos": feitos}
+        try:
+            for pid, sku_peca, qtd in olist.pecas(produto_id, sku, quantidade):
+                for deposito, tipo in _movimentos(lanc, via_olist):
+                    chave = f"{pid}:{deposito}:{tipo}"
+                    if chave in feitos or pid in feitos:  # pid solto = registro de antes da transferência
+                        continue
+                    atual["incerto"] = chave  # em voo: se o processo cair aqui, o próximo clique pergunta
+                    _salvar_resultado(devolucao_id, resultado + [atual])
+                    olist.movimentar(pid, olist.deposito_id(deposito, d.plataforma), tipo, qtd, custo_do_sku(sku_peca),
+                                     f"Central de Devoluções: {d.plataforma} {d.id_externo} (classe {classe})")
+                    feitos.append(chave)
+                    del atual["incerto"]
+                    _salvar_resultado(devolucao_id, resultado + [atual])
+            atual.pop("incerto", None)
+            resultado.append({**atual, "ok": True})
+        except (RuntimeError, httpx.HTTPError) as e:
+            # Timeout/conexão caída: o movimento em voo pode ter entrado. Fica marcado e o operador confere.
+            if not (atual.get("incerto") and eh_incerto(e)):
+                atual.pop("incerto", None)
+            resultado.append({**atual, "erro": str(e)})
+            _salvar_resultado(devolucao_id, resultado)
+            if atual.get("incerto"):
+                raise LancamentoIncerto(f"{MSG_INCERTO} Já lançado: {', '.join(feitos) or 'nada'}.",
+                                        atual["incerto"]) from e
+            break
+    with Sessao.begin() as s:
+        conf = s.scalar(select(Conferencia).filter_by(devolucao_id=devolucao_id))
         conf.estoque_resultado = resultado
-        if len(resultado) == len(conf.lancamentos) and all(r["ok"] for r in resultado):
+        if len(resultado) == len(lancamentos) and all(r["ok"] for r in resultado):
             conf.estoque_lancado_em = _agora()
     return resultado
 
