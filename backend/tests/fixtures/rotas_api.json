@@ -350,6 +350,20 @@
   "desfazer_item_embale"
  ],
  [
+  "/api/embaldes/{embale_id}/itens/{item_id}/incerto",
+  [
+   "GET"
+  ],
+  "conferir_incerto_item_embale"
+ ],
+ [
+  "/api/embaldes/{embale_id}/itens/{item_id}/resolver-incerto",
+  [
+   "POST"
+  ],
+  "resolver_incerto_item_embale"
+ ],
+ [
   "/api/embaldes/{embale_id}/historico-full",
   [
    "GET"
@@ -727,6 +741,13 @@
    "POST"
   ],
   "atualizar_estoque_olist"
+ ],
+ [
+  "/api/olist/atualizar-estoque/resolver-incerto",
+  [
+   "POST"
+  ],
+  "resolver_envio_incerto_olist"
  ],
  [
   "/api/olist/adicionar-manual",

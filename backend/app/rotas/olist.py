@@ -12,12 +12,16 @@ import urllib.request
 import urllib.parse
 import io
 from app.models import ItemEstoque, VinculoOlist, ItemEmbaleFU, MercadoLivreItemCache, HistoricoFullEmbale
-from app.integracoes.olist import olist
+from app.integracoes.olist import MSG_ESTOQUE_INCERTO, estoque_incerto, olist
 from app.integracoes.shopee import shopee
 
 from app.rotas.comum import (
+    EM_VOO,
     Route,
     _calcular_reserva_inbound,
+    _desfazer_reserva_inbound,
+    estado_envio_nf,
+    ler_json,
     _itens_full_reduzidos,
     _normalizar_tokens,
     _operador_contexto,
@@ -696,24 +700,80 @@ def _erro_nf(msg: str, status: int, **extra):
     return JSONResponse({"erro": msg, "error": msg, **extra}, status_code=status)
 
 
-def _reservar_itens_nf(db, ids, marca) -> bool:
-    """UPDATE atômico: marca os itens como 'enviando' só se nenhum foi enviado/reservado.
-    True só se TODOS foram reservados; senão desfaz o que pegou."""
-    n = (db.query(ItemEstoque)
-         .filter(ItemEstoque.id.in_(ids), ItemEstoque.estoque_olist_atualizado_em.is_(None))
-         .update({"estoque_olist_atualizado_em": marca}, synchronize_session=False))
+def _reservar_itens_nf(db, ids, marca, forcar=False) -> bool:
+    """UPDATE atômico: marca os itens como 'enviando' antes de falar com a Olist. Sem forcar, só se
+    nenhum foi enviado/reservado; com forcar (reenvio explícito), só se nenhum tem outra subida em voo
+    ou incerta. True só se TODOS foram reservados; senão desfaz o que pegou."""
+    filtro = [ItemEstoque.id.in_(ids), ItemEstoque.envio_olist_estado.is_(None)]
+    campos = {"envio_olist_estado": "enviando", "envio_olist_pendente": json.dumps({"iniciado_em": marca.isoformat()})}
+    if not forcar:
+        filtro.append(ItemEstoque.estoque_olist_atualizado_em.is_(None))
+        campos["estoque_olist_atualizado_em"] = marca
+    n = db.query(ItemEstoque).filter(*filtro).update(campos, synchronize_session=False)
     db.commit()
     if n == len(ids):
+        for i in ids:
+            EM_VOO[("nf", i)] = marca.isoformat()
         return True
-    _soltar_itens_nf(db, ids, marca)
+    _soltar_itens_nf(db, ids, marca, forcar)
     return False
 
 
-def _soltar_itens_nf(db, ids, marca) -> None:
+def _desta_subida(ids, marca):
+    return [ItemEstoque.id.in_(ids), ItemEstoque.envio_olist_pendente.contains(marca.isoformat())]
+
+
+def _soltar_itens_nf(db, ids, marca, forcar=False) -> None:
     db.rollback()
-    db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids), ItemEstoque.estoque_olist_atualizado_em == marca) \
-        .update({"estoque_olist_atualizado_em": None}, synchronize_session=False)
+    campos = {"envio_olist_estado": None, "envio_olist_pendente": None}
+    if not forcar:
+        campos["estoque_olist_atualizado_em"] = None
+    db.query(ItemEstoque).filter(*_desta_subida(ids, marca)).update(campos, synchronize_session=False)
     db.commit()
+    for i in ids:
+        EM_VOO.pop(("nf", i), None)
+
+
+def _marcar_nf_incerta(db, ids, marca) -> None:
+    """A Olist não respondeu: os itens ficam 'incerto' (e o que foi segurado pro FULL fica segurado)
+    até o operador dizer se a subida entrou. Nunca libera sozinho: repetir poderia subir em dobro."""
+    db.rollback()
+    for it in db.query(ItemEstoque).filter(*_desta_subida(ids, marca)).all():
+        it.envio_olist_estado = "incerto"
+        it.envio_olist_pendente = json.dumps({**ler_json(it.envio_olist_pendente, {}), "incerto": True})
+    db.commit()
+    for i in ids:
+        EM_VOO.pop(("nf", i), None)
+
+
+def _confirmar_envio_nf(db, olist_produto_id, olist_sku, olist_nome, ids, quantidade_subir, marca, forcar) -> list:
+    """A Olist recebeu: vincula todos ao mesmo anúncio, marca como subidos e registra quanto de fato
+    entrou por item. NÃO commita."""
+    itens_grupo = db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids)).all()
+    pesos = [_quantidade_item_para_olist(it) for it in itens_grupo]
+    total_pesos = sum(pesos)
+    restante_subido = float(quantidade_subir)
+    for idx, it in enumerate(itens_grupo):
+        it.olist_produto_id = olist_produto_id
+        it.olist_sku = olist_sku
+        it.olist_nome = olist_nome
+        it.envio_olist_estado = None
+        it.envio_olist_pendente = None
+        if total_pesos <= 0:
+            # nada a distribuir: não marca como enviado (e libera a reserva)
+            if not forcar:
+                it.estoque_olist_atualizado_em = None
+            continue
+        it.estoque_olist_atualizado_em = marca
+        if idx == len(itens_grupo) - 1:
+            qtd_item_subida = max(0.0, restante_subido)
+        else:
+            qtd_item_subida = round((float(quantidade_subir) * pesos[idx]) / total_pesos, 4)
+            restante_subido = max(0.0, restante_subido - qtd_item_subida)
+        it.quantidade_olist_enviada = qtd_item_subida
+    for i in ids:
+        EM_VOO.pop(("nf", i), None)
+    return itens_grupo
 
 
 async def atualizar_estoque_olist(request: Request):
@@ -721,6 +781,9 @@ async def atualizar_estoque_olist(request: Request):
     db = SessionLocal()
     reservados = None
     agora = None
+    forcar = False
+    reserva_detalhes = []
+    chamou_olist = False
     try:
         data = await request.json()
         item_id = data.get("item_id")
@@ -753,6 +816,14 @@ async def atualizar_estoque_olist(request: Request):
         quantidade = qtd_num
         ids_grupo = item_ids if isinstance(item_ids, list) and item_ids else [item_id]
         itens_do_grupo = db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids_grupo)).all()
+        # Subida anterior sem resposta da Olist (ou em voo): resolve antes de qualquer reenvio.
+        presos = {i.id: estado_envio_nf(i) for i in itens_do_grupo if estado_envio_nf(i)}
+        if any(v == "incerto" for v in presos.values()):
+            return _erro_nf("A subida anterior desta NF ficou sem resposta da Olist. Confira o saldo na Olist "
+                            "e diga se entrou antes de enviar de novo.", 409, incerto=True, item_ids=list(presos))
+        if presos:
+            return _erro_nf("Outra subida desta NF está em andamento. Atualize a tela.",
+                            409, ja_enviados=list(presos), pendentes=[])
         ja_enviados = [i.id for i in itens_do_grupo if i.estoque_olist_atualizado_em]
         pendentes = [i.id for i in itens_do_grupo if not i.estoque_olist_atualizado_em]
         ids_enviar = [i.id for i in itens_do_grupo]
@@ -775,19 +846,17 @@ async def atualizar_estoque_olist(request: Request):
         estoque_final_balanco = None
         if modo_balanco:
             try:
-                float(estoque_real)
+                base_real = max(0.0, float(estoque_real))
             except (TypeError, ValueError):
                 return JSONResponse({"error": "Estoque real inválido"}, status_code=400)
 
         # Reserva atômica dos itens ANTES de falar com a Olist (duas requisições
-        # simultâneas não postam duas vezes). Com `forcar` o reenvio é explícito.
-        reservados = None
-        if not forcar:
-            if not _reservar_itens_nf(db, ids_enviar, agora):
-                return _erro_nf("Outra subida desta NF está em andamento ou acabou de terminar. Atualize a tela.",
-                                409, ja_enviados=ids_enviar, pendentes=[])
-            reservados = ids_enviar
-
+        # simultâneas não postam duas vezes). Com `forcar` o reenvio é explícito, mas
+        # nunca por cima de outra subida em voo ou incerta.
+        if not _reservar_itens_nf(db, ids_enviar, agora, forcar):
+            return _erro_nf("Outra subida desta NF está em andamento ou acabou de terminar. Atualize a tela.",
+                            409, ja_enviados=ids_enviar, pendentes=[])
+        reservados = ids_enviar
 
         # Conferente marcou "segurar a quantidade original" em itens com FULL reduzido.
         restaurar_ids = data.get("restaurar_full_item_ids") or []
@@ -795,97 +864,66 @@ async def atualizar_estoque_olist(request: Request):
             _restaurar_full_original(db, request, restaurar_ids, item.olist_produto_id, item.olist_sku)
             db.flush()
 
-        if modo_balanco:
-            # Corrige a base fictícia e soma só a parte ORGÂNICA da NF,
-            # respeitando a mesma reserva de inbound FULL da subida normal.
-            try:
-                base_real = max(0.0, float(estoque_real))
-            except (TypeError, ValueError):
-                return JSONResponse({"error": "Estoque real inválido"}, status_code=400)
-
-            reserva_full = 0.0
-            reserva_detalhes = []
+        # ===== REGRA DO INBOUND =====
+        # Segura a qtd destinada ao FULL de inbounds ativos que ainda não deram baixa, e
+        # sobe só o restante (entrada E ou balanço). O segurado é gravado ANTES da chamada
+        # (UPDATE condicional): uma baixa que reservar o item depois já vê o que a NF segurou.
+        reserva_full = 0.0
+        if modo_balanco or tipo == "E":
             reserva_full, reserva_detalhes = _calcular_reserva_inbound(
                 db, item.olist_produto_id, item.olist_sku,
                 disponivel=float(quantidade), aplicar=True, agora=agora,
                 olist_nome=item.olist_nome
             )
-
-            quantidade_subir = max(0.0, float(quantidade) - reserva_full)
+        quantidade_subir = max(0.0, float(quantidade) - reserva_full)
+        if modo_balanco:
+            # Corrige a base fictícia e soma só a parte ORGÂNICA da NF.
             estoque_final_balanco = base_real + quantidade_subir
-            sucesso = olist.atualizar_estoque(
-                item.olist_produto_id,
-                quantidade=estoque_final_balanco,  # tipo B = absoluto
-                tipo="B",
-                preco_unitario=float(item.preco_unitario or 0),
-                observacao=(
-                    f"Balanço via NF: base real {int(base_real)} + "
-                    f"{int(quantidade_subir)} orgânico "
-                    f"(NF {int(float(quantidade))} - FULL {int(reserva_full)}) = "
-                    f"{int(estoque_final_balanco)}"
-                )
+            tipo_olist, qtd_olist = "B", estoque_final_balanco
+            observacao = (
+                f"Balanço via NF: base real {int(base_real)} + "
+                f"{int(quantidade_subir)} orgânico "
+                f"(NF {int(float(quantidade))} - FULL {int(reserva_full)}) = "
+                f"{int(estoque_final_balanco)}"
             )
         else:
-            # ===== REGRA DO INBOUND =====
-            # Só se aplica em ENTRADA (tipo 'E'). Segura a qtd destinada ao FULL
-            # de inbounds ativos que ainda não deram baixa, e sobe só o restante.
-            reserva_full = 0.0
-            reserva_detalhes = []
-            if tipo == "E":
-                reserva_full, reserva_detalhes = _calcular_reserva_inbound(
-                    db, item.olist_produto_id, item.olist_sku,
-                    disponivel=float(quantidade), aplicar=True, agora=agora,
-                    olist_nome=item.olist_nome
-                )
+            tipo_olist, qtd_olist, observacao = tipo, quantidade_subir, None
 
-            quantidade_subir = max(0.0, float(quantidade) - reserva_full)
+        # O que vai ser pedido à Olist: se o processo cair ou a Olist não responder, é com isto
+        # que o operador resolve (POST /api/olist/atualizar-estoque/resolver-incerto).
+        descritor = {"iniciado_em": agora.isoformat(), "ids": ids_enviar, "item_id": item.id,
+                     "produto_id": item.olist_produto_id, "olist_sku": item.olist_sku, "olist_nome": item.olist_nome,
+                     "tipo": tipo_olist, "quantidade": qtd_olist, "quantidade_subir": quantidade_subir,
+                     "forcar": forcar, "reservas": reserva_detalhes}
+        db.query(ItemEstoque).filter(*_desta_subida(ids_enviar, agora)) \
+            .update({"envio_olist_pendente": json.dumps(descritor)}, synchronize_session=False)
+        db.commit()  # persiste o segurado do FULL e o descritor antes de falar com a Olist
 
-            # Sobe na Olist só o que sobrou (se sobrou). Se segurou tudo, não
-            # precisa chamar a Olist (nada de organico entra).
-            sucesso = True
-            if quantidade_subir > 0:
-                sucesso = olist.atualizar_estoque(
-                    item.olist_produto_id,
-                    quantidade=quantidade_subir,
-                    tipo=tipo,
-                    preco_unitario=float(item.preco_unitario or 0)
-                )
+        # Sobe na Olist só o que sobrou (se sobrou). Se segurou tudo, não
+        # precisa chamar a Olist (nada de organico entra).
+        sucesso = True
+        if modo_balanco or quantidade_subir > 0:
+            chamou_olist = True
+            kw = {"observacao": observacao} if observacao else {}
+            sucesso = olist.atualizar_estoque(
+                produto_id=item.olist_produto_id,
+                quantidade=qtd_olist,  # tipo B = absoluto
+                tipo=tipo_olist,
+                preco_unitario=float(item.preco_unitario or 0),
+                **kw,
+            )
+
+        if estoque_incerto(sucesso):
+            _marcar_nf_incerta(db, ids_enviar, agora)
+            reservados = None
+            return _erro_nf(MSG_ESTOQUE_INCERTO, 409, incerto=True, item_ids=ids_enviar,
+                            movimento={"produto_id": item.olist_produto_id, "tipo": tipo_olist, "quantidade": qtd_olist})
 
         if sucesso:
-            # Determina TODOS os itens que participaram desta entrada.
-            # Em massa, o frontend manda item_ids (todos os registros do grupo).
-            if isinstance(item_ids, list) and item_ids:
-                ids_marcar = item_ids
-            else:
-                ids_marcar = [item_id]
-
-            # Vincula todos ao mesmo anuncio Olist, marca todos como subidos e
-            # registra quanto de fato entrou na Olist por item.
-            itens_grupo = db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids_marcar)).all()
-            pesos = [_quantidade_item_para_olist(it) for it in itens_grupo]
-            total_pesos = sum(pesos)
-            restante_subido = float(quantidade_subir)
-            for idx, it in enumerate(itens_grupo):
-                it.olist_produto_id = item.olist_produto_id
-                it.olist_sku = item.olist_sku
-                it.olist_nome = item.olist_nome
-                if total_pesos <= 0:
-                    # nada a distribuir: não marca como enviado (e libera a reserva)
-                    if not forcar:
-                        it.estoque_olist_atualizado_em = None
-                    continue
-                it.estoque_olist_atualizado_em = agora
-                if total_pesos > 0:
-                    if idx == len(itens_grupo) - 1:
-                        qtd_item_subida = max(0.0, restante_subido)
-                    else:
-                        qtd_item_subida = round((float(quantidade_subir) * pesos[idx]) / total_pesos, 4)
-                        restante_subido = max(0.0, restante_subido - qtd_item_subida)
-                else:
-                    qtd_item_subida = 0.0
-                it.quantidade_olist_enviada = qtd_item_subida
-
-            db.commit()  # persiste tb as baixas dos inbounds (reserva)
+            itens_grupo = _confirmar_envio_nf(db, item.olist_produto_id, item.olist_sku, item.olist_nome,
+                                              ids_enviar, quantidade_subir, agora, forcar)
+            db.commit()  # o segurado dos inbounds já foi gravado antes da chamada
+            reservados = None
 
             if modo_balanco:
                 if reserva_full > 0:
@@ -921,24 +959,104 @@ async def atualizar_estoque_olist(request: Request):
                 "ja_enviados": ja_enviados,
             })
         else:
-            db.rollback()  # desfaz tb as reservas do inbound
-            if reservados:
-                _soltar_itens_nf(db, reservados, agora)
+            # Não entrou: devolve o que foi segurado pro FULL e libera os itens.
+            presos = _desfazer_reserva_inbound(db, reserva_detalhes)
+            db.commit()
+            _soltar_itens_nf(db, ids_enviar, agora, forcar)
+            reservados = None
             return JSONResponse({
                 "error": "Falha ao atualizar estoque na Olist",
                 "detalhe": olist._ultimo_erro_estoque,
+                **({"reserva_nao_desfeita": presos} if presos else {}),
             }, status_code=500)
 
     except Exception as e:
         db.rollback()
         if reservados:
             try:
-                _soltar_itens_nf(db, reservados, agora)
+                if chamou_olist:  # pode ter entrado: nunca libera sozinho
+                    _marcar_nf_incerta(db, reservados, agora)
+                else:
+                    _desfazer_reserva_inbound(db, reserva_detalhes)
+                    db.commit()
+                    _soltar_itens_nf(db, reservados, agora, forcar)
             except Exception:
                 db.rollback()
         return JSONResponse({"error": str(e)}, status_code=500)
     finally:
         db.close()
+
+
+def _reservar_resolucao_nf(db, ids, bruto) -> bool:
+    """UPDATE atômico: só quem ainda vê o mesmo registro da subida incerta resolve (dois cliques não
+    aplicam duas vezes). Se pegou só parte do grupo, devolve e recusa."""
+    n = (db.query(ItemEstoque)
+         .filter(ItemEstoque.id.in_(ids), ItemEstoque.envio_olist_pendente == bruto,
+                 ItemEstoque.envio_olist_estado.in_(("enviando", "incerto")))
+         .update({"envio_olist_estado": "resolvendo"}, synchronize_session=False))
+    db.commit()
+    if n == len(ids):
+        return True
+    db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids), ItemEstoque.envio_olist_estado == "resolvendo",
+                                 ItemEstoque.envio_olist_pendente == bruto) \
+        .update({"envio_olist_estado": "incerto"}, synchronize_session=False)
+    db.commit()
+    return False
+
+
+async def resolver_envio_incerto_olist(request: Request):
+    """
+    POST /api/olist/atualizar-estoque/resolver-incerto   Body: {"item_id": N, "foi": true|false}
+    O operador conferiu a Olist e diz se a subida incerta entrou. NADA é escrito na Olist aqui:
+    "foi" marca os itens como enviados (o segurado pro FULL fica); "não foi" devolve o segurado e
+    libera os itens para enviar de novo. Só aceita subida que está mesmo incerta.
+    """
+    db = SessionLocal()
+    try:
+        corpo = await request.json()
+        foi = (corpo or {}).get("foi")
+        if not isinstance(foi, bool):
+            return _erro_nf("Informe se a subida entrou na Olist (foi: true ou false).", 400)
+        item = db.query(ItemEstoque).filter(ItemEstoque.id == (corpo or {}).get("item_id")).first()
+        if not item:
+            return _erro_nf("Item não encontrado", 404)
+        if estado_envio_nf(item) != "incerto":
+            return _erro_nf("Esta subida não está incerta: nada a resolver.", 409)
+        bruto = item.envio_olist_pendente
+        d = ler_json(bruto, {})
+        ids = d.get("ids") or [item.id]
+        if not _reservar_resolucao_nf(db, ids, bruto):
+            return _erro_nf("Esta subida acabou de ser resolvida em outra tela. Atualize.", 409)
+        try:
+            marca = datetime.fromisoformat(d["iniciado_em"])
+        except (KeyError, TypeError, ValueError):
+            marca = datetime.utcnow()
+        presos = []
+        if foi:
+            _confirmar_envio_nf(db, d.get("produto_id") or item.olist_produto_id, d.get("olist_sku", item.olist_sku),
+                                d.get("olist_nome", item.olist_nome), ids, float(d.get("quantidade_subir") or 0),
+                                marca, bool(d.get("forcar")))
+        else:
+            presos = _desfazer_reserva_inbound(db, d.get("reservas") or [])
+            campos = {"envio_olist_estado": None, "envio_olist_pendente": None}
+            if not d.get("forcar"):
+                campos["estoque_olist_atualizado_em"] = None
+            db.query(ItemEstoque).filter(ItemEstoque.id.in_(ids)).update(campos, synchronize_session=False)
+        db.commit()
+        for i in ids:
+            EM_VOO.pop(("nf", i), None)
+        _registrar_log_operacao(request, "resolver_incerto_nf", "item_estoque", item.id,
+                                f"Subida incerta da NF resolvida: {'entrou' if foi else 'não entrou'}",
+                                {"foi": foi, "ids": ids, "produto_id": d.get("produto_id"), "tipo": d.get("tipo"),
+                                 "quantidade": d.get("quantidade"), "reserva_nao_desfeita": presos})
+        return JSONResponse({"sucesso": True, "foi": foi, "item_ids": ids,
+                             **({"reserva_nao_desfeita": presos} if presos else {})})
+    except Exception as e:
+        db.rollback()
+        return _erro_nf(str(e), 500)
+    finally:
+        db.close()
+
 
 async def olist_sugestao_vinculo(request: Request):
     """
@@ -1126,6 +1244,7 @@ rotas = [
     Route("/api/olist/vincular-produto", vincular_produto_olist, methods=["POST"]),
     Route("/api/olist/aceitar-sugestao", aceitar_sugestao_vinculo, methods=["POST"]),
     Route("/api/olist/atualizar-estoque", atualizar_estoque_olist, methods=["POST"]),
+    Route("/api/olist/atualizar-estoque/resolver-incerto", resolver_envio_incerto_olist, methods=["POST"]),
     Route("/api/olist/adicionar-manual", adicionar_produto_olist_manual, methods=["POST"]),
     Route("/api/olist/sugestao-vinculo", olist_sugestao_vinculo, methods=["GET"]),
     Route("/api/olist/vinculos", olist_listar_vinculos, methods=["GET"]),
