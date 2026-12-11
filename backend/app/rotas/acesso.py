@@ -47,7 +47,7 @@ def _sessao_publica(sessao: dict) -> dict:
 
 
 def _responder_com_sessao(request: Request, operador_id, nome: str, papel: str, trocar_pin: bool = False):
-    validade = seguranca.VALIDADE_MASTER if papel == "master" else seguranca.VALIDADE_SEGUNDOS
+    validade = seguranca.VALIDADE_MASTER  # operador e master: 90 dias (sem PIN, não há por que pedir de novo)
     token = seguranca.criar_sessao(operador_id, nome, papel, validade=validade, trocar_pin=trocar_pin)
     resposta = JSONResponse(_sessao_publica({"id": operador_id, "nome": nome, "papel": papel, "trocar": trocar_pin}))
     https = request.headers.get("x-forwarded-proto", request.url.scheme) == "https"
@@ -56,7 +56,7 @@ def _responder_com_sessao(request: Request, operador_id, nome: str, papel: str, 
 
 
 async def sessao_entrar(request: Request):
-    """POST {operador_id} (sem PIN, acesso livre) ou {master: true, pin} → grava o cookie de sessão."""
+    """POST {operador_id} (sem PIN, escolha no Hub) ou {master: true, pin} → grava o cookie de sessão."""
     ip = seguranca.ip_cliente(request.headers)
     if seguranca.login_bloqueado(ip):
         return JSONResponse({"erro": "Muitas tentativas erradas. Aguarde 15 minutos."}, status_code=429)

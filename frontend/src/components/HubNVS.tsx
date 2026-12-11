@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { forwardRef, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
-  AnimatePresence,
   animate,
   motion,
   stagger,
@@ -17,13 +16,14 @@ import {
 import './HubNVS.css'
 
 export type DestinoHub = 'central-devolucoes' | 'notas-fiscais' | 'full-operacoes'
+export type OperadorHub = { id: number; nome: string }
 
+// Sem PIN (adendo 2): o Hub sempre começa em repouso e o logo sempre abre.
 type Props = {
-  autenticado: boolean
-  entrando: boolean
-  erro: string
-  onEntrar: (pin: string) => void
-  onAbrir: (destino: DestinoHub) => void
+  entrando: boolean // entrada do operador em andamento
+  erro: string // falha ao entrar como operador (aparece na escolha)
+  operadores: OperadorHub[]
+  onAbrir: (destino: DestinoHub, operadorId: number) => void
 }
 
 // repouso → abrindo (carta desdobra e vira folha) → aberto → fechando (reverso) → repouso
@@ -34,6 +34,8 @@ const FADE: Transition = { duration: 0.2, ease: 'easeOut' }
 const MOLA_ABRE_ABA: Transition = { type: 'spring', stiffness: 150, damping: 18, restDelta: 0.5 } // passa um tiquinho do plano: papel
 const MOLA_DOBRA_ABA: Transition = { type: 'spring', stiffness: 170, damping: 26, restDelta: 0.5 } // sem overshoot: não atravessa o meio
 const MOLA_FOLHA: Transition = { type: 'spring', stiffness: 260, damping: 32, restDelta: 0.5 }
+const MOLA_PAINEL: Transition = { type: 'spring', stiffness: 300, damping: 30, restDelta: 0.001 }
+const MOLA_PAINEL_VOLTA: Transition = { type: 'spring', stiffness: 380, damping: 36, restDelta: 0.001 }
 const SAI: [number, number, number, number] = [0.55, 0, 0.8, 0.2]
 const CHEGA: [number, number, number, number] = [0.16, 1, 0.3, 1]
 const TINTA: [number, number, number, number] = [0.22, 1, 0.36, 1]
@@ -64,19 +66,29 @@ const FERRAMENTAS: { destino: DestinoHub; titulo: string; icone: ReactNode }[] =
   { destino: 'full-operacoes', titulo: 'Separação FULL', icone: <IconeSeparacao /> },
 ]
 
+// Círculo de cada operador: tons suaves, fixos pelo id (o mesmo nome tem sempre a mesma cor).
+const TONS = ['#e3edff/#1f4fd1', '#fff1d6/#a35c00', '#dff5e6/#1d7a43', '#ffe3e8/#b4233f', '#ece6ff/#5b3cc4', '#dcf3f5/#11707a']
+const tom = (id: number) => {
+  const [fundo, tinta] = TONS[Math.abs(id) % TONS.length].split('/')
+  return { '--tom-fundo': fundo, '--tom-tinta': tinta } as CSSProperties
+}
+const inicial = (nome: string) => nome.trim().charAt(0).toLocaleUpperCase('pt-BR') || '?'
+
 const LOGO = '/assets/nvs-tech-logo.png' // recortado e com fundo transparente (gerado do .jpeg)
 const espera = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const inerte = (sim: boolean) => (sim ? { inert: '' } : {})
 
-export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props) {
+export function HubNVS({ entrando, erro, operadores, onAbrir }: Props) {
   const reduzir = !!useReducedMotion()
   const [escopo, animar] = useAnimate<HTMLDivElement>()
-  const [campo, tremer] = useAnimate<HTMLDivElement>()
   const logoRef = useRef<HTMLButtonElement>(null)
-  const pinRef = useRef<HTMLInputElement>(null)
   const [fase, setFase] = useState<Fase>('repouso')
   const [orbitaFora, setOrbitaFora] = useState(false)
-  const [pin, setPin] = useState('')
+  // Ferramenta escolhida: o cartão vira um painel com os operadores (quem está usando?).
+  const [escolhido, setEscolhido] = useState<DestinoHub | null>(null)
+  const painelRef = useRef<HTMLDivElement>(null)
+  const cartaoEscolhido = useRef<HTMLButtonElement | null>(null)
+  const trocandoEscolha = useRef(false)
 
   // Carta dobrada em três: aba de cima dobrada por cima (-180°), aba de baixo por baixo (180°).
   const giroCima = useMotionValue(-180)
@@ -85,7 +97,6 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
   const inclina = useInclinacao(!reduzir)
 
   const abrir = async () => {
-    if (!autenticado) return pinRef.current?.focus()
     if (fase !== 'repouso' || !logoRef.current) return
     if (!reduzir) await animate(logoRef.current, { scale: 0.96 }, { duration: 0.1, ease: [0.4, 0, 0.2, 1] })
     setFase('abrindo')
@@ -178,19 +189,97 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
     }
   }, [fase, reduzir, escopo, animar, giroCima, giroBaixo, ergue])
 
-  // Sessão caiu com o Hub aberto: volta direto pra órbita (com o PIN).
-  useEffect(() => {
-    if (autenticado) return
-    giroCima.jump(-180)
-    giroBaixo.jump(180)
-    ergue.jump(0)
-    setOrbitaFora(false)
-    setFase('repouso')
-  }, [autenticado, giroCima, giroBaixo, ergue])
+  // Cartão escolhido "levanta" e vira o painel (FLIP: o painel nasce do retângulo do cartão); os outros recuam.
+  const distanciaAteCartao = () => {
+    const a = cartaoEscolhido.current!.getBoundingClientRect()
+    const b = painelRef.current!.getBoundingClientRect()
+    return {
+      x: a.left + a.width / 2 - (b.left + b.width / 2),
+      y: a.top + a.height / 2 - (b.top + b.height / 2),
+      scaleX: a.width / b.width,
+      scaleY: a.height / b.height,
+    }
+  }
+  const conteudoDoPainel = () => [...painelRef.current!.querySelectorAll<HTMLElement>('.hub-escolha-conteudo > *, .hub-pessoa')]
 
   useEffect(() => {
+    const painel = painelRef.current
+    const cartao = cartaoEscolhido.current
+    if (!escolhido || !painel || !cartao) return
+    let cancelada = false
+    trocandoEscolha.current = true
+    const outros = [...escopo.current.querySelectorAll<HTMLElement>('.hub-cartao')].filter((c) => c !== cartao)
+    const focar = () =>
+      (painel.querySelector<HTMLButtonElement>('.hub-pessoa') ?? painel.querySelector<HTMLButtonElement>('.hub-escolha-voltar'))?.focus()
+    const rodar = async () => {
+      animar('.hub-voltar', { opacity: 0 }, { duration: 0.15 })
+      if (reduzir) {
+        animar([...outros, cartao], { opacity: 0 }, FADE)
+        animar(conteudoDoPainel(), { opacity: 1 }, FADE)
+        await animar(painel, { opacity: [0, 1] }, FADE)
+        return
+      }
+      const de = distanciaAteCartao()
+      animar(outros, { scale: 0.92, opacity: 0.2, filter: 'blur(4px)' }, { duration: 0.4, ease: CHEGA })
+      animar(cartao, { opacity: 0 }, { duration: 0.18, delay: 0.05 })
+      animar(conteudoDoPainel(), { opacity: 0 }, { duration: 0 })
+      // A cauda da mola é imperceptível: o conteúdo não espera ela assentar.
+      const voo = animar(
+        painel,
+        { x: [de.x, 0], y: [de.y, 0], scaleX: [de.scaleX, 1], scaleY: [de.scaleY, 1], opacity: [1, 1] },
+        MOLA_PAINEL,
+      )
+      await Promise.race([voo, espera(320)])
+      if (cancelada) return
+      // Conteúdo entra depois do painel no tamanho certo (escala não distorce texto); pessoas em stagger.
+      animar([...painel.querySelectorAll('.hub-escolha-conteudo > *')], { opacity: [0, 1], y: [6, 0] }, { duration: 0.3, ease: TINTA })
+      const pessoas = [...painel.querySelectorAll('.hub-pessoa')]
+      if (pessoas.length)
+        await animar(pessoas, { opacity: [0, 1], y: [10, 0], scale: [0.92, 1] }, { delay: stagger(0.05, { startDelay: 0.06 }), duration: 0.38, ease: TINTA })
+    }
+    rodar().then(() => {
+      trocandoEscolha.current = false
+      if (!cancelada) focar()
+    })
+    return () => {
+      cancelada = true
+      trocandoEscolha.current = false
+    }
+  }, [escolhido, reduzir, escopo, animar])
+
+  const voltarAosCartoes = async () => {
+    const painel = painelRef.current
+    const cartao = cartaoEscolhido.current
+    if (!escolhido || !painel || !cartao || trocandoEscolha.current) return
+    trocandoEscolha.current = true
+    const outros = [...escopo.current.querySelectorAll<HTMLElement>('.hub-cartao')].filter((c) => c !== cartao)
+    if (reduzir) {
+      animar(painel, { opacity: 0 }, FADE)
+      await animar([...outros, cartao], { opacity: 1 }, FADE)
+    } else {
+      await animar(conteudoDoPainel(), { opacity: 0 }, { duration: 0.12 })
+      await Promise.race([animar(painel, distanciaAteCartao(), MOLA_PAINEL_VOLTA), espera(300)])
+      animar(cartao, { opacity: 1 }, { duration: 0.12 })
+      animar(painel, { opacity: 0 }, { duration: 0.12 })
+      await animar(outros, { scale: 1, opacity: 1, filter: 'blur(0px)' }, { duration: 0.3, ease: CHEGA })
+    }
+    animar('.hub-voltar', { opacity: 1 }, { duration: 0.2 })
+    trocandoEscolha.current = false
+    setEscolhido(null)
+    requestAnimationFrame(() => cartao.focus()) // depois do render que tira o inert dos cartões
+  }
+
+  // Hub fechou (ou a sessão caiu): a próxima abertura começa dos 3 cartões.
+  useEffect(() => {
+    if (fase === 'repouso') setEscolhido(null)
+  }, [fase])
+
+  // Esc: com a escolha aberta volta aos cartões; senão fecha o Hub. Ref evita re-registrar a cada render.
+  const aoEsc = useRef(() => {})
+  aoEsc.current = () => (escolhido ? voltarAosCartoes() : setFase('fechando'))
+  useEffect(() => {
     if (fase !== 'aberto') return
-    const tecla = (e: KeyboardEvent) => e.key === 'Escape' && setFase('fechando')
+    const tecla = (e: KeyboardEvent) => e.key === 'Escape' && aoEsc.current()
     window.addEventListener('keydown', tecla)
     return () => window.removeEventListener('keydown', tecla)
   }, [fase])
@@ -203,25 +292,6 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
     if (fase === 'aberto') escopo.current?.querySelector<HTMLButtonElement>('.hub-cartao')?.focus()
     if (fase === 'repouso' && antes === 'fechando') logoRef.current?.focus()
   }, [fase, escopo])
-
-  // Entrou com o PIN: o campo some, o foco vai pro logo (não cai no <body>).
-  const eraAutenticado = useRef(autenticado)
-  useEffect(() => {
-    if (autenticado && !eraAutenticado.current) logoRef.current?.focus()
-    eraAutenticado.current = autenticado
-  }, [autenticado])
-
-  useEffect(() => {
-    if (!erro) return
-    setPin('')
-    pinRef.current?.focus()
-    if (!reduzir && campo.current) tremer(campo.current, { x: [0, -10, 9, -6, 4, 0] }, { duration: 0.4 })
-  }, [erro, reduzir, campo, tremer])
-
-  const entrar = (e: FormEvent) => {
-    e.preventDefault()
-    if (pin && !entrando) onEntrar(pin)
-  }
 
   const voltando = fase === 'fechando'
 
@@ -259,7 +329,6 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
                 type="button"
                 className="hub-logo"
                 aria-label="Abrir NVS"
-                aria-disabled={!autenticado}
                 onClick={abrir}
               >
                 <img src={LOGO} alt="" draggable={false} />
@@ -267,41 +336,6 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
             </motion.div>
           </motion.div>
 
-          <AnimatePresence initial={false}>
-            {!autenticado && (
-              <motion.form
-                key="pin"
-                className="hub-pin"
-                onSubmit={entrar}
-                initial={{ opacity: 0, y: reduzir ? 0 : 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: reduzir ? 0 : 8 }}
-                transition={FADE}
-              >
-                <div ref={campo} className="hub-pin-campo">
-                  <input
-                    ref={pinRef}
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    autoFocus
-                    placeholder="PIN"
-                    aria-label="PIN de acesso"
-                    aria-invalid={!!erro}
-                    aria-describedby="hub-pin-erro"
-                    aria-busy={entrando}
-                    readOnly={entrando}
-                    value={pin}
-                    onChange={(e) => setPin(e.target.value)}
-                  />
-                  {entrando && <span className="hub-pin-girando" aria-hidden="true" />}
-                </div>
-                <p id="hub-pin-erro" className="hub-pin-erro" role="alert">
-                  {erro}
-                </p>
-              </motion.form>
-            )}
-          </AnimatePresence>
         </motion.div>
       )}
 
@@ -310,16 +344,25 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
           {!reduzir && <Carta giroCima={giroCima} giroBaixo={giroBaixo} ergue={ergue} />}
           <div className="hub-folha hub-papel" />
 
-          <button type="button" className="hub-voltar" onClick={fechar} aria-label="Voltar ao NVS">
+          <button type="button" className="hub-voltar" onClick={fechar} aria-label="Voltar ao NVS" {...inerte(!!escolhido)}>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M14.5 5.5 8 12l6.5 6.5" />
             </svg>
             <span>NVS</span>
           </button>
 
-          <nav className="hub-cartoes" aria-label="Ferramentas">
+          <nav className="hub-cartoes" aria-label="Ferramentas" {...inerte(!!escolhido)}>
             {FERRAMENTAS.map((f) => (
-              <button key={f.destino} type="button" className="hub-cartao" onClick={() => onAbrir(f.destino)}>
+              <button
+                key={f.destino}
+                type="button"
+                className="hub-cartao"
+                onClick={(e) => {
+                  if (trocandoEscolha.current) return
+                  cartaoEscolhido.current = e.currentTarget
+                  setEscolhido(f.destino)
+                }}
+              >
                 <span className="hub-cartao-icone">{f.icone}</span>
                 <span className="hub-cartao-titulo">{f.titulo}</span>
                 <span className="hub-cartao-seta" aria-hidden="true">
@@ -330,11 +373,74 @@ export function HubNVS({ autenticado, entrando, erro, onEntrar, onAbrir }: Props
               </button>
             ))}
           </nav>
+
+          {escolhido && (
+            <Escolha
+              ref={painelRef}
+              ferramenta={FERRAMENTAS.find((f) => f.destino === escolhido)!}
+              operadores={operadores}
+              entrando={entrando}
+              erro={erro}
+              onVoltar={voltarAosCartoes}
+              onEscolher={(id) => !entrando && onAbrir(escolhido, id)}
+            />
+          )}
         </div>
       )}
     </div>
   )
 }
+
+// ── Quem está usando? Operadores ativos (só da API) como círculos com a inicial ──
+type PropsEscolha = {
+  ferramenta: (typeof FERRAMENTAS)[number]
+  operadores: OperadorHub[]
+  entrando: boolean
+  erro: string
+  onVoltar: () => void
+  onEscolher: (operadorId: number) => void
+}
+
+const Escolha = forwardRef<HTMLDivElement, PropsEscolha>(function Escolha(p, ref) {
+  return (
+    <div ref={ref} className="hub-escolha" role="group" aria-labelledby="hub-escolha-titulo" aria-busy={p.entrando}>
+      <div className="hub-escolha-conteudo">
+        <div className="hub-escolha-topo">
+          <button type="button" className="hub-escolha-voltar" onClick={p.onVoltar} aria-label="Voltar às ferramentas">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14.5 5.5 8 12l6.5 6.5" />
+            </svg>
+          </button>
+          <span className="hub-cartao-icone hub-escolha-icone">{p.ferramenta.icone}</span>
+          <div className="hub-escolha-textos">
+            <h2 id="hub-escolha-titulo">{p.ferramenta.titulo}</h2>
+            <p>Quem está usando?</p>
+          </div>
+        </div>
+        {p.operadores.length === 0 && <p className="hub-escolha-vazio">Nenhum operador ativo</p>}
+        {p.erro && (
+          <p className="hub-escolha-erro" role="alert">
+            {p.erro}
+          </p>
+        )}
+      </div>
+      {p.operadores.length > 0 && (
+        <ul className="hub-pessoas">
+          {p.operadores.map((o) => (
+            <li key={o.id}>
+              <button type="button" className="hub-pessoa" style={tom(o.id)} onClick={() => p.onEscolher(o.id)}>
+                <span className="hub-pessoa-inicial" aria-hidden="true">
+                  {inicial(o.nome)}
+                </span>
+                <span className="hub-pessoa-nome">{o.nome}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+})
 
 // ── Carta de papel: três painéis, as abas giram em 3D nas dobras ─────────
 function Carta({ giroCima, giroBaixo, ergue }: { giroCima: MotionValue<number>; giroBaixo: MotionValue<number>; ergue: MotionValue<number> }) {

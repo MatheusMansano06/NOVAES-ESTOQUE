@@ -27,12 +27,10 @@ def _get(caminho, valor=None):
     return TestClient(app).get(caminho, headers=cabecalhos)
 
 
-def test_sem_chave_nao_entra(chave):
-    assert _get(ROTA).status_code == 401
-
-
-def test_chave_errada_nao_entra(chave):
-    assert _get(ROTA, "errada").status_code == 401
+# Sem PIN (adendo 2): sem cookie a API já trata como operador anônimo; a chave não dá nada além disso.
+def test_sem_chave_ou_com_chave_errada_le_como_operador_anonimo(chave):
+    assert _get(ROTA).status_code == 200
+    assert _get(ROTA, "errada").status_code == 200
 
 
 def test_chave_certa_le_os_envios(chave):
@@ -41,17 +39,18 @@ def test_chave_certa_le_os_envios(chave):
     assert resposta.json() == {"pacotes": [], "erros": []}
 
 
-def test_chave_nao_abre_o_resto_do_sistema(chave):
-    assert _get("/api/embaldes?limit=1", CHAVE).status_code == 401
+def test_chave_nao_vira_master(chave):
+    cabecalhos = {"x-chave-agentes": CHAVE}
+    assert TestClient(app).post("/api/operadores", json={"nome": "x"}, headers=cabecalhos).status_code == 403
 
 
-def test_chave_nao_permite_alterar(chave):
-    assert TestClient(app).post(ROTA, headers={"x-chave-agentes": CHAVE}).status_code == 401
+def test_porta_dos_agentes_so_le(chave):
+    assert TestClient(app).post(ROTA, headers={"x-chave-agentes": CHAVE}).status_code == 405
 
 
-def test_sem_chave_configurada_ninguem_entra(monkeypatch):
+def test_sem_chave_configurada_nenhuma_chave_vale(monkeypatch):
     monkeypatch.setattr(seguranca, "CHAVE_AGENTES", "")
-    assert _get(ROTA, "").status_code == 401
+    assert not seguranca.chave_de_agente_valida("GET", ROTA, "")
 
 
 # --- Mercado Livre -----------------------------------------------------------------
@@ -352,5 +351,4 @@ def test_sem_autorizacao_avisa_em_vez_de_dizer_que_esta_tudo_certo(monkeypatch):
 def test_chave_de_agente_le_a_lista_de_promocoes(monkeypatch):
     monkeypatch.setattr(seguranca, "CHAVE_AGENTES", CHAVE)
     monkeypatch.setattr(agentes, "listar_anuncios_sem_promocao", lambda: {"anuncios": [], "erros": []})
-    assert _get(ROTA_PROMOCOES).status_code == 401
     assert _get(ROTA_PROMOCOES, CHAVE).json() == {"anuncios": [], "erros": []}

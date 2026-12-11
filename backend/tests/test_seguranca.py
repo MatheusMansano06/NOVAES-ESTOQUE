@@ -1,4 +1,5 @@
-"""A API só responde com sessão assinada; header não dá identidade nem acesso."""
+"""Sem PIN (decisão do dono, adendo 2): sem cookie a API trata como operador anônimo "NVS" — nunca master.
+Identidade só vem de sessão assinada; header ou cookie adulterado não dão identidade nem acesso de master."""
 import time
 import uuid
 
@@ -26,21 +27,33 @@ def _entrar_master(c):
     return c.post("/api/sessao/entrar", json={"master": True, "pin": seguranca.PIN_MASTER})
 
 
-def test_rota_protegida_sem_sessao_da_401():
-    assert _cliente().get("/api/embaldes?limit=1").status_code == 401
+def test_sem_sessao_entra_como_operador_anonimo_e_nao_master():
+    c = _cliente()
+    assert c.get("/api/embaldes?limit=1").status_code == 200
+    sessao = c.get("/api/sessao").json()
+    assert (sessao["role"], sessao["operadorNome"], sessao["operadorId"]) == ("operador", "NVS", None)
+    assert c.post("/api/operadores", json={"nome": "Invasor"}).status_code == 403  # rota só-master
 
 
-def test_header_master_forjado_nao_abre_nada():
+def test_header_master_forjado_nao_vira_master():
     c = _cliente()
     falso = {"x-operator-role": "master", "x-operator-name": "MASTER"}
-    assert c.get("/api/embaldes?limit=1", headers=falso).status_code == 401
-    assert c.post("/api/operadores", json={"nome": "Invasor"}, headers=falso).status_code == 401
+    assert c.get("/api/sessao", headers=falso).json()["role"] == "operador"
+    assert c.post("/api/operadores", json={"nome": "Invasor"}, headers=falso).status_code == 403
+
+
+def test_cookie_master_adulterado_vale_como_anonimo():
+    token = seguranca.criar_sessao(None, "MASTER", "master", validade=3600)
+    dados, assinatura = token.rsplit(".", 1)
+    c = _cliente()
+    c.cookies.set(seguranca.COOKIE, dados + "." + assinatura[:-2] + "xx")
+    assert c.get("/api/sessao").json()["operadorNome"] == "NVS"
+    assert c.post("/api/operadores", json={"nome": "Invasor"}).status_code == 403
 
 
 def test_rotas_publicas_continuam_abertas():
     c = _cliente()
     assert c.get("/api/health").status_code == 200
-    assert c.get("/api/operadores").status_code == 200
     for metodo, caminho in [("POST", "/api/ml/notificacoes"), ("GET", "/api/ml/callback"),
                             ("POST", "/api/shopee/webhook"), ("GET", "/api/imagem-quadrada/ABC.jpg")]:
         assert seguranca.rota_publica(metodo, caminho), caminho
@@ -65,7 +78,8 @@ def test_login_master_grava_cookie_e_libera_api():
     assert c.get("/api/embaldes?limit=1").status_code == 200
     c.post("/api/sessao/sair")
     c.cookies.clear()
-    assert c.get("/api/embaldes?limit=1").status_code == 401
+    assert c.get("/api/sessao").json()["role"] == "operador"  # saiu: volta a ser o anônimo
+    assert c.post("/api/operadores", json={"nome": "Invasor"}).status_code == 403
 
 
 def test_pin_errado_nao_entra_e_forca_bruta_bloqueia():
@@ -109,5 +123,21 @@ def test_master_exclui_operador_e_sessao_dele_cai(operador_temp):
     _entrar_master(m)
     assert m.delete(f"/api/operadores/{operador_temp}").status_code == 200
     assert operador_temp not in [o["id"] for o in m.get("/api/operadores").json()["operadores"]]
-    assert op.get("/api/sessao").status_code == 401
+    assert op.get("/api/sessao").json()["operadorNome"] == "NVS"  # sessão dele caiu: virou anônimo
     assert op.post("/api/sessao/entrar", json={"operador_id": operador_temp}).status_code == 401
+
+
+# --- Hub: operador escolhe o nome, sem PIN e sem sessão prévia ------------------
+def test_operador_entra_sem_sessao_previa_e_dura_90_dias(operador_temp):
+    c = _cliente()
+    r = c.post("/api/sessao/entrar", json={"operador_id": operador_temp})
+    assert r.status_code == 200
+    sessao = seguranca.ler_sessao(c.cookies.get(seguranca.COOKIE))
+    assert (sessao["papel"], sessao["id"]) == ("operador", operador_temp)
+    assert sessao["exp"] - time.time() > 89 * 86400
+    assert "Max-Age=7776000" in r.headers["set-cookie"]
+
+
+def test_lista_operadores_abre_sem_cookie():
+    r = _cliente().get("/api/operadores")
+    assert r.status_code == 200 and "operadores" in r.json()

@@ -67,8 +67,8 @@ def chave(monkeypatch):
     monkeypatch.setattr(agentes, "compras_por_sku", lambda db: {"skus": {}, "gerado_em": "x"})
 
 
-def test_sem_chave_nao_entra(chave):
-    assert TestClient(app).get(ROTA).status_code == 401
+def test_sem_chave_le_como_operador_anonimo(chave):  # sem PIN (adendo 2): sem cookie = operador anônimo
+    assert TestClient(app).get(ROTA).status_code == 200
 
 
 def test_chave_certa_le(chave):

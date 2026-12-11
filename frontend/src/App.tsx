@@ -18,8 +18,7 @@ import { PaginaClassificacaoTipos, PaginaFiscalMlOlist } from './components/Dash
 import { CalculadoraTikTok } from './components/CalculadoraTikTok'
 import { CentralDevolucoes } from './central/CentralDevolucoes'
 import { type Platform } from './components/PlataformaSelecao'
-import { HubNVS, type DestinoHub } from './components/HubNVS'
-import { TelaDefinirPin } from './components/TelaDefinirPin'
+import { HubNVS, type DestinoHub, type OperadorHub } from './components/HubNVS'
 import { DashboardShopee } from './components/DashboardShopee'
 import './platform-theme.css'
 import './dashboard-shopee.css'
@@ -219,7 +218,7 @@ function ContaMLCard() {
 function App() {
   // Estados de navegação
   const [operadorSessao, setOperadorSessaoState] = useState<OperadorSessao | null>(() => getOperadorSessao())
-  const [pagina, setPagina] = useState<Pagina>(() => (getOperadorSessao() ? 'inicial' : 'bemvindo'))
+  const [pagina, setPagina] = useState<Pagina>('inicial')
   // Fixa no ML: o Hub não tem mais seleção de plataforma (o 'platform-tab' antigo
   // do localStorage deixava PCs presos no painel da Shopee).
   const platform = 'ml' as Platform
@@ -231,6 +230,7 @@ function App() {
   const [produtosNota, setProdutosNota] = useState<ItemNota[]>([])
   const [loginLoading, setLoginLoading] = useState(false)
   const [loginErro, setLoginErro] = useState('')
+  const [operadoresHub, setOperadoresHub] = useState<OperadorHub[]>([])
 
   // Estados da página inicial
   const [file, setFile] = useState<File | null>(null)
@@ -367,21 +367,21 @@ function App() {
     setOperadorSessaoState(sessao)
   }
 
-  // O servidor confere o PIN e grava o cookie de sessão; o localStorage só guarda o nome para a tela.
-  const entrar = async (corpo: Record<string, unknown>) => {
+  // Sem PIN (adendo 2): o operador escolhido no Hub entra direto; o servidor grava o cookie de sessão e
+  // o localStorage só guarda o nome para a tela.
+  const entrarComoOperador = async (operadorId: number, depois: () => void) => {
     setLoginLoading(true)
     setLoginErro('')
     try {
       const res = await fetch(`${API_BASE}/api/sessao/entrar`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(corpo),
+        body: JSON.stringify({ operador_id: operadorId }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.erro || 'Não foi possível entrar.')
       salvarSessaoOperador({ operadorId: data.operadorId ?? null, operadorNome: data.operadorNome, role: data.role, trocarPin: data.trocarPin })
-      setPagina('inicial')
-      setEscolhendoPlataforma(true)
+      depois()
     } catch (err: any) {
       setLoginErro(err?.message || 'Não foi possível entrar.')
     } finally {
@@ -389,22 +389,39 @@ function App() {
     }
   }
 
+  // Perfil do shell → "trocar operador": sai da sessão e volta ao Hub em repouso.
   const trocarOperador = () => {
     fetch(`${API_BASE}/api/sessao/sair`, { method: 'POST' }).catch(() => {})
     salvarSessaoOperador(null)
-    setPagina('bemvindo')
+    setEscolhendoPlataforma(true)
     setLoginErro('')
   }
 
+  // 401 (não deveria mais acontecer: sem cookie a API trata como operador anônimo) → Hub em repouso.
   useEffect(() => {
-    const voltarAoLogin = () => {
+    const voltarAoHub = () => {
       salvarSessaoOperador(null)
-      setPagina('bemvindo')
-      setLoginErro('Sua sessão expirou. Entre novamente.')
+      setEscolhendoPlataforma(true)
     }
-    window.addEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoLogin)
-    return () => window.removeEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoLogin)
+    window.addEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoHub)
+    return () => window.removeEventListener(EVENTO_SESSAO_EXPIRADA, voltarAoHub)
   }, [])
+
+  // Hub na tela: nomes dos operadores ativos (só vêm da API) para a escolha ao abrir uma ferramenta.
+  useEffect(() => {
+    if (!escolhendoPlataforma) return
+    let vivo = true
+    // credentials explícito: no 1º render este efeito roda antes do wrapper de fetch logo abaixo.
+    fetch(`${API_BASE}/api/operadores`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (vivo && d) setOperadoresHub((d.operadores || []).map((o: OperadorHub) => ({ id: o.id, nome: o.nome })))
+      })
+      .catch(() => {})
+    return () => {
+      vivo = false
+    }
+  }, [escolhendoPlataforma])
 
   useEffect(() => {
     const originalFetch = window.fetch.bind(window)
@@ -1633,10 +1650,12 @@ function App() {
     },
   ]
 
-  const abrirDoHub = (destino: DestinoHub) => {
-    setEscolhendoPlataforma(false)
-    setPagina(destino)
-  }
+  // Operador escolhido no Hub: entra identificado (sem PIN) e abre a ferramenta.
+  const abrirDoHub = (destino: DestinoHub, operadorId: number) =>
+    entrarComoOperador(operadorId, () => {
+      setEscolhendoPlataforma(false)
+      setPagina(destino)
+    })
 
   const renderComShell = (title: string, subtitle: string, conteudo: ReactNode) => (
     <AppShell
@@ -1655,26 +1674,8 @@ function App() {
     </AppShell>
   )
 
-  if (operadorSessao?.trocarPin && pagina !== 'bemvindo') {
-    return (
-      <TelaDefinirPin
-        nome={operadorSessao.operadorNome}
-        onDefinido={() => salvarSessaoOperador({ ...operadorSessao, trocarPin: false })}
-        onSair={trocarOperador}
-      />
-    )
-  }
-
-  if (pagina === 'bemvindo' || escolhendoPlataforma) {
-    return (
-      <HubNVS
-        autenticado={pagina !== 'bemvindo'}
-        entrando={loginLoading}
-        erro={loginErro}
-        onEntrar={(pin) => entrar({ master: true, pin })}
-        onAbrir={abrirDoHub}
-      />
-    )
+  if (escolhendoPlataforma) {
+    return <HubNVS entrando={loginLoading} erro={loginErro} operadores={operadoresHub} onAbrir={abrirDoHub} />
   }
 
   // Central de Devoluções: página própria em tela cheia, aberta pelo Hub.

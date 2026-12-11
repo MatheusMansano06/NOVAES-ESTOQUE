@@ -235,86 +235,6 @@
   user-select: none;
 }
 
-/* ── PIN (sem sessão) ────────────────────────────────────────────────── */
-
-.hub-pin {
-  position: absolute;
-  z-index: 4;
-  left: 50%;
-  top: calc(50% + var(--cartao-h) / 2 + 30px);
-  width: 220px;
-  margin-left: -110px;
-}
-
-.hub-pin-campo {
-  position: relative;
-}
-
-.hub-pin input {
-  width: 100%;
-  height: 48px;
-  padding: 0 40px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 24px;
-  background: rgba(255, 255, 255, 0.72);
-  -webkit-backdrop-filter: blur(16px);
-  backdrop-filter: blur(16px);
-  color: #1d1d1f;
-  font-size: 20px;
-  letter-spacing: 0.35em;
-  text-align: center;
-  outline: none;
-  transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
-}
-
-.hub-pin input::placeholder {
-  color: #a1a1a6;
-  font-size: 15px;
-  letter-spacing: 0.2em;
-}
-
-.hub-pin input:focus {
-  border-color: rgba(10, 92, 255, 0.45);
-  box-shadow: 0 0 0 4px rgba(10, 92, 255, 0.14);
-}
-
-.hub-pin input[aria-invalid='true'] {
-  border-color: rgba(255, 59, 48, 0.55);
-}
-
-.hub-pin input[aria-busy='true'] {
-  color: #a1a1a6;
-}
-
-.hub-pin-girando {
-  position: absolute;
-  top: 50%;
-  right: 16px;
-  width: 16px;
-  height: 16px;
-  margin-top: -8px;
-  border: 2px solid rgba(10, 92, 255, 0.2);
-  border-top-color: var(--azul);
-  border-radius: 50%;
-  animation: hub-girar 0.8s linear infinite;
-}
-
-@keyframes hub-girar {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.hub-pin-erro {
-  min-height: 18px;
-  margin-top: 10px;
-  color: #d70015;
-  font-size: 13px;
-  text-align: center;
-}
-
 /* ── Aberto: carta → folha → cartões impressos ───────────────────────── */
 
 .hub-aberto {
@@ -683,10 +603,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hub-pin-girando {
-    animation-duration: 2s;
-  }
-
   .hub-cartao,
   .hub-cartao-seta {
     transition:
@@ -704,5 +620,224 @@
 
   .hub-cartao-seta {
     transform: none;
+  }
+}
+
+/* ── Escolha do operador: o cartão vira um painel de papel ───────────── */
+
+.hub-cartoes,
+.hub-escolha {
+  grid-area: 1 / 1;
+}
+
+.hub-escolha {
+  position: relative;
+  z-index: 2;
+  width: min(620px, calc(100vw - 32px));
+  max-height: calc(100% - 96px);
+  overflow: auto;
+  padding: 28px 28px 32px;
+  border-radius: 32px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow:
+    inset 0 0 0 1px rgba(80, 60, 30, 0.06),
+    0 1px 2px rgba(50, 35, 15, 0.06),
+    0 30px 70px -24px rgba(40, 30, 60, 0.32);
+  color: var(--tinta);
+  opacity: 0; /* o efeito de abertura mostra */
+  transform-origin: 50% 50%;
+}
+
+/* Conteúdo entra depois que o painel chega ao tamanho (sem texto esticado no FLIP). */
+.hub-escolha-conteudo > *,
+.hub-pessoa {
+  opacity: 0;
+}
+
+.hub-escolha-topo {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.hub-escolha-voltar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(60, 45, 25, 0.06);
+  color: var(--tinta);
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.hub-escolha-voltar svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hub-escolha-voltar:hover {
+  background: rgba(60, 45, 25, 0.1);
+}
+
+.hub-escolha-voltar:focus-visible {
+  box-shadow: var(--anel);
+}
+
+.hub-escolha-icone {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+}
+
+.hub-escolha-icone svg {
+  width: 32px;
+  height: 32px;
+}
+
+.hub-escolha-textos h2 {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.hub-escolha-textos p {
+  margin: 2px 0 0;
+  color: #6e6a62;
+  font-size: 15px;
+}
+
+.hub-escolha-vazio,
+.hub-escolha-erro {
+  margin: 24px 0 0;
+  font-size: 15px;
+  text-align: center;
+}
+
+.hub-escolha-vazio {
+  color: #6e6a62;
+}
+
+.hub-escolha-erro {
+  color: #d70015;
+}
+
+.hub-pessoas {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px 8px;
+  margin: 28px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Operador: círculo com a inicial + nome; levanta ao passar o mouse, como os cartões. */
+.hub-pessoa {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 104px;
+  padding: 12px 4px 10px;
+  border: 0;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--tinta);
+  cursor: pointer;
+  outline: none;
+  transition:
+    translate 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    scale 0.15s ease,
+    background-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.hub-pessoa-inicial {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--tom-fundo);
+  color: var(--tom-tinta);
+  font-size: 26px;
+  font-weight: 650;
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 6px 14px -8px rgba(40, 30, 60, 0.35);
+  transition: box-shadow 0.25s ease;
+}
+
+.hub-pessoa-nome {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-pessoa:hover,
+.hub-pessoa:focus-visible {
+  translate: 0 -4px;
+  background: rgba(60, 45, 25, 0.04);
+}
+
+.hub-pessoa:hover .hub-pessoa-inicial,
+.hub-pessoa:focus-visible .hub-pessoa-inicial {
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.04),
+    0 12px 22px -10px rgba(40, 30, 60, 0.45);
+}
+
+.hub-pessoa:focus-visible {
+  box-shadow: var(--anel);
+}
+
+.hub-pessoa:active {
+  scale: 0.96;
+}
+
+.hub-escolha[aria-busy='true'] .hub-pessoa {
+  cursor: progress;
+}
+
+@media (max-width: 719px) {
+  .hub-escolha {
+    padding: 20px 16px 24px;
+    border-radius: 26px;
+  }
+
+  .hub-pessoa {
+    width: 92px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-pessoa {
+    transition:
+      background-color 0.2s ease,
+      box-shadow 0.2s ease;
+  }
+
+  .hub-pessoa:hover,
+  .hub-pessoa:focus-visible,
+  .hub-pessoa:active {
+    translate: none;
+    scale: none;
   }
 }

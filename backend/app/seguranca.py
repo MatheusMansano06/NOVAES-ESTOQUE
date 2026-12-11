@@ -38,7 +38,6 @@ PIN_OPERADOR = os.getenv("OPERADOR_PIN", _PIN_DEV)
 # Rotas chamadas por fora (marketplaces, OAuth, Olist buscando imagem) ou antes do login.
 _PUBLICAS_EXATAS = {
     ("GET", "/api/health"),
-    ("GET", "/api/operadores"),  # lista de nomes da tela de login
     ("GET", "/api/sessao"),
     ("POST", "/api/sessao/entrar"),
     ("POST", "/api/sessao/sair"),
@@ -226,8 +225,13 @@ def apagar_cookie(resposta) -> None:
 
 
 # --- Middleware ------------------------------------------------------------------
+# Sem PIN (decisão do dono, ciente do risco — app público): sem cookie válido a requisição segue como este
+# operador anônimo. Nunca master: rotas só-master continuam fechadas. Cookie adulterado/vencido cai aqui também.
+SESSAO_ANONIMA = {"id": None, "nome": "NVS", "papel": "operador"}
+
+
 class ProtecaoApi:
-    """Toda /api/* não pública sem sessão válida recebe 401. A sessão vai para scope['sessao']."""
+    """Lê a sessão assinada de /api/* para scope['sessao']; sem sessão válida, operador anônimo."""
 
     def __init__(self, app):
         self.app = app
@@ -238,12 +242,9 @@ class ProtecaoApi:
             sessao = ler_sessao(cookie_da_requisicao(headers))
             if sessao and sessao.get("papel") == "operador" and operador_inativo(sessao.get("id")):
                 sessao = None  # operador excluído perde a sessão na hora
-            scope["sessao"] = sessao
+            scope["sessao"] = sessao or dict(SESSAO_ANONIMA)
             publica = (rota_publica(scope["method"], scope["path"])
                        or chave_de_agente_valida(scope["method"], scope["path"], headers.get("x-chave-agentes", "")))
-            if sessao is None and not publica:
-                await _responder(send, 401, {"erro": "Sessão expirada ou ausente. Entre novamente."})
-                return
             if sessao and sessao.get("trocar") and not publica and not rota_liberada_para_troca(scope["path"]):
                 await _responder(send, 403, {"erro": "Defina seu PIN pessoal para continuar.", "trocar_pin": True})
                 return
