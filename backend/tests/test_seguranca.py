@@ -1,5 +1,6 @@
 """Sem PIN (decisão do dono, adendo 2): sem cookie a API trata como operador anônimo "NVS" — nunca master.
 Identidade só vem de sessão assinada; header ou cookie adulterado não dão identidade nem acesso de master."""
+import json
 import time
 import uuid
 
@@ -49,6 +50,23 @@ def test_cookie_master_adulterado_vale_como_anonimo():
     c.cookies.set(seguranca.COOKIE, dados + "." + assinatura[:-2] + "xx")
     assert c.get("/api/sessao").json()["operadorNome"] == "NVS"
     assert c.post("/api/operadores", json={"nome": "Invasor"}).status_code == 403
+
+
+def test_cookie_antigo_com_trocar_pin_nao_trava_o_hub():
+    """Cookie emitido antes do adendo 2 (operador com PIN inicial, trocar=True) segue valendo normalmente."""
+    db = SessionLocal()
+    try:
+        operador = db.query(Operador).filter(Operador.ativo == 1).first()
+        operador_id, nome = operador.id, operador.nome
+    finally:
+        db.close()
+    dados = {"id": operador_id, "nome": nome, "papel": "operador", "trocar": True, "exp": time.time() + 3600}
+    dados_b64 = seguranca._b64e(json.dumps(dados, separators=(",", ":")).encode())
+    c = _cliente()
+    c.cookies.set(seguranca.COOKIE, f"{dados_b64}.{seguranca._assinar(dados_b64)}")
+    assert c.get("/api/operadores").status_code == 200
+    assert c.get("/api/embaldes?limit=1").status_code == 200
+    assert c.get("/api/sessao").json()["operadorNome"] == nome
 
 
 def test_rotas_publicas_continuam_abertas():

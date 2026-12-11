@@ -42,13 +42,6 @@
   "sessao_sair"
  ],
  [
-  "/api/sessao/trocar-pin",
-  [
-   "POST"
-  ],
-  "sessao_trocar_pin"
- ],
- [
   "/api/operadores/{operador_id:int}",
   [
    "DELETE"

@@ -386,7 +386,7 @@ function App() {
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.erro || 'Não foi possível entrar.')
-      salvarSessaoOperador({ operadorId: data.operadorId ?? null, operadorNome: data.operadorNome, role: data.role, trocarPin: data.trocarPin })
+      salvarSessaoOperador({ operadorId: data.operadorId ?? null, operadorNome: data.operadorNome, role: data.role })
       depois()
     } catch (err: any) {
       setLoginErro(err?.message || 'Não foi possível entrar.')
