@@ -1,105 +1,12 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import api from '../services/api'
-
-const SHARED_SYNC_INTERVAL_MS = 20000
-
-interface ItemInbound {
-  id: number
-  titulo_anuncio: string
-  quantidade_separada: number
-  sku_inbound?: string
-  codigo_ml?: string
-  olist_produto_id?: string
-  olist_sku?: string
-  olist_nome?: string
-  validado: number
-  validacao_mensagem?: string
-}
-
-interface Inbound {
-  id: number
-  nome_embalde: string
-  numero_inbound?: string
-  total_unidades?: number
-  arquivo_original: string
-  data_upload: string
-  data_limite?: string | null
-  data_encerramento?: string | null
-  status: string
-  qtd_items: number
-  qtd_validados: number
-  qtd_baixados?: number
-  total_lido?: number
-  total_planejado_full?: number
-  total_baixado_full?: number
-  revisao_salva_em?: string | null
-  itens?: ItemInbound[]
-}
+import type { Inbound, ItemRevisao } from './separacao/tipos'
+import { useSeparacaoFull } from './separacao/useSeparacaoFull'
 
 type Aba = 'processando' | 'encerrado'
 type VisaoInbound = 'upload' | 'lista'
 
-interface ItemRevisao {
-  item_id: number
-  // Pedido de mudança do Vai pro FULL aguardando o administrador (nada é retirado até lá)
-  full_pendente?: { id: number; de: number; para: number; solicitante?: string | null } | null
-  titulo_anuncio: string
-  sku_inbound?: string
-  quantidade_original?: number
-  quantidade_full: number
-  olist_encontrado: boolean
-  olist_produto_id?: string | null
-  olist_nome?: string | null
-  estoque_atual?: number | null
-  baixa_proposta?: number | null
-  resultado?: number | null
-  falta?: number | null
-  tem_falta: boolean
-  estoque_indisponivel?: boolean
-  baixa_aplicada: number
-  vinculado?: number
-  foi_balanceado?: number
-  saldo_disponivel?: number | null
-  em_espera?: number
-  tem_historico_full?: boolean
-  imagem?: string | null
-}
-
-interface Revisao {
-  embale_id: number
-  nome_embalde: string
-  numero_inbound?: string
-  status: string
-  revisao_salva_em?: string
-  ultimo_item_separacao?: number | null
-  resumo: { total: number; encontrados: number; nao_encontrados: number; com_falta: number }
-  itens: ItemRevisao[]
-}
-
-// Kit da Olist: produto montado a partir de outros. A Olist não deixa baixar o
-// estoque do kit direto — a baixa é feita em cada componente (anúncio unitário).
-interface KitComponente {
-  produto_id: string
-  sku: string
-  descricao: string
-  estoque_atual?: number | null
-  quantidade_no_kit: number
-  quantidade_sugerida: number
-}
-interface KitInfo {
-  eh_kit: true
-  nome_kit?: string
-  sku_kit?: string
-  qtd_full: number
-  componentes: KitComponente[]
-}
-type KitEstado = 'carregando' | 'nao' | KitInfo
-type KitBalanceModal = { item: ItemRevisao; kit: KitInfo }
-
 export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boolean } = {}) {
-  const [inbounds, setInbounds] = useState<Inbound[]>([])
-  const [loading, setLoading] = useState(false)
-  const [message, setMessage] = useState('')
   const [nomeInbound, setNomeInbound] = useState('')
   const [dataLimite, setDataLimite] = useState('')
   const [semData, setSemData] = useState(true)
@@ -111,47 +18,10 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
   const [novaData, setNovaData] = useState('')
   const [editandoNome, setEditandoNome] = useState<number | null>(null)
   const [novoNomeInbound, setNovoNomeInbound] = useState('')
-  const [revisao, setRevisao] = useState<Revisao | null>(null)
-  const [revisandoId, setRevisandoId] = useState<number | null>(null)
-  const [carregandoRevisao, setCarregandoRevisao] = useState(false)
-  const [declaracoes, setDeclaracoes] = useState<Record<number, number>>({})
-  const [confirmandoBaixa, setConfirmandoBaixa] = useState(false)
-  const [baixandoItemId, setBaixandoItemId] = useState<number | null>(null)
-  const [itensBaixados, setItensBaixados] = useState<Record<number, number>>({})
-  const [quantidadesFull, setQuantidadesFull] = useState<Record<number, string>>({})
-  const [salvandoQuantidadeId, setSalvandoQuantidadeId] = useState<number | null>(null)
   // Filtro da tabela de revisão
   type FiltroRev = 'todos' | 'vinculados' | 'nao_vinculados' | 'baixados' | 'nao_baixados' | 'full_alterado'
   const [filtroRevisao, setFiltroRevisao] = useState<FiltroRev>('todos')
-  // Histórico de alterações da quantidade do FULL
-  const [historicoFull, setHistoricoFull] = useState<any[]>([])
-  const [mostrarHistorico, setMostrarHistorico] = useState(false)
-  // Vínculo manual de item "não achado"
-  const [vinculandoItem, setVinculandoItem] = useState<ItemRevisao | null>(null)
-  const [buscaTermo, setBuscaTermo] = useState('')
-  const [buscaResultados, setBuscaResultados] = useState<any[]>([])
-  const [buscandoOlist, setBuscandoOlist] = useState(false)
-  const [buscaNaoAutorizado, setBuscaNaoAutorizado] = useState<{ url?: string } | null>(null)
-  const [vinculandoProduto, setVinculandoProduto] = useState(false)
-  // Balanço de estoque
-  const [balanceandoItem, setBalanceandoItem] = useState<ItemRevisao | null>(null)
-  const [balanceandoKit, setBalanceandoKit] = useState<KitBalanceModal | null>(null)
-  const [qtdRealConferida, setQtdRealConferida] = useState('')
-  const [balanceandoId, setBalanceandoId] = useState<number | null>(null)
-  // Itens em espera (bloqueados por fatores externos)
-  const [itensEmEspera, setItensEmEspera] = useState<Record<number, boolean>>({})
-  const [marcandoEmEspera, setMarcandoEmEspera] = useState<number | null>(null)
-  // Modo "Lista de separação": um produto por vez, em tela cheia
-  const [sepIndex, setSepIndex] = useState(0)
-  // Contador da leitura ao vivo do estoque Olist (item exibido na separação).
-  const [saldoLive, setSaldoLive] = useState<{ itemId: number | null; em: number | null; carregando: boolean; erro?: boolean }>({ itemId: null, em: null, carregando: false })
-  const [agora, setAgora] = useState(Date.now())
-  const [skuImg, setSkuImg] = useState<Record<string, string>>({})
-  // Filtro do picker: mostrar só os itens que tiveram a qtd do FULL alterada
-  const [soEditados, setSoEditados] = useState(false)
   const [buscaItem, setBuscaItem] = useState('')
-  const [soEmEspera, setSoEmEspera] = useState(false)
-  const [ordemQtd, setOrdemQtd] = useState<'' | 'desc' | 'asc'>('')
   // Accordion para expandir/colapsar produtos
   const [produtosExpandidos, setProdutosExpandidos] = useState<Set<string>>(new Set())
   const toggleProduto = (chave: string) => {
@@ -160,191 +30,30 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
     else novo.add(chave)
     setProdutosExpandidos(novo)
   }
-  // Kit por item (cache da detecção), quantidade por componente e estado da baixa
-  const [kitPorItem, setKitPorItem] = useState<Record<number, KitEstado>>({})
-  const [kitQtds, setKitQtds] = useState<Record<string, string>>({})
-  const [kitRealQtds, setKitRealQtds] = useState<Record<string, string>>({})
-  const [baixandoKit, setBaixandoKit] = useState(false)
-  const [kitResultado, setKitResultado] = useState<Record<number, any[]>>({})
 
-  // Mapa SKU -> imagem do anúncio (ML), usado só no modo separação p/ mostrar a foto.
-  useEffect(() => {
-    if (!modoSeparacao) return
-    let cancelado = false
-    ;(async () => {
-      try {
-        // Endpoint dedicado: mapa SKU->imagem de TODO o cache do ML (sem o teto de 50
-        // da listagem paginada de anúncios, que fazia a maioria das fotos sumir).
-        const r = await api.get('/ml/imagens')
-        const mapa: Record<string, string> = {}
-        for (const [sku, img] of Object.entries(r.data?.imagens || {})) {
-          if (sku && img) mapa[String(sku).trim().toUpperCase()] = String(img)
-        }
-        if (!cancelado) setSkuImg(mapa)
-      } catch { /* foto é opcional — não trava as ações */ }
-    })()
-    return () => { cancelado = true }
-  }, [modoSeparacao])
-
-  useEffect(() => {
-    carregarInbounds()
-  }, [])
-
-  useEffect(() => {
-    if (visao !== 'lista') return
-    const sincronizar = async () => {
-      await carregarInbounds()
-    }
-    const recarregarAoVoltar = () => {
-      if (document.visibilityState === 'visible') sincronizar()
-    }
-    const id = setInterval(sincronizar, SHARED_SYNC_INTERVAL_MS)
-    window.addEventListener('focus', sincronizar)
-    document.addEventListener('visibilitychange', recarregarAoVoltar)
-    return () => {
-      clearInterval(id)
-      window.removeEventListener('focus', sincronizar)
-      document.removeEventListener('visibilitychange', recarregarAoVoltar)
-    }
-  }, [visao])
-
-  // Lista do picker (filtro + ordem). Única fonte: a tela e a detecção de kit
-  // precisam apontar pro MESMO item no sepIndex.
-  const listaSeparacao = (todos: ItemRevisao[]): ItemRevisao[] => {
-    const filtrados = soEditados
-      ? todos.filter((x) => x.tem_historico_full)
-      : soEmEspera
-        ? todos.filter((x) => itensEmEspera[x.item_id])
-        : todos
-    // Ordena pela qtd "Vai pro FULL" salva (não a digitada, senão o item pula enquanto edita).
-    if (!ordemQtd) return filtrados
-    const sinal = ordemQtd === 'desc' ? -1 : 1
-    return [...filtrados].sort((a, b) => sinal * ((a.quantidade_full || 0) - (b.quantidade_full || 0)))
-  }
-
-  // Auto-detecção de kit: ao exibir um item no picker, verifica se é kit na Olist
-  // (cacheado por item). Se for, o picker mostra os componentes p/ baixar cada um.
-  useEffect(() => {
-    if (!modoSeparacao || !revisao) return
-    const lista = listaSeparacao(revisao.itens)
-    if (lista.length === 0) return
-    const it = lista[Math.min(sepIndex, lista.length - 1)]
-    if (!it) return
-    const jaBaixado = it.baixa_aplicada === 1 || !!itensBaixados[it.item_id]
-    const vinc = it.vinculado === 1 || !!it.olist_produto_id
-    if (jaBaixado || !vinc) return
-    if (kitPorItem[it.item_id] !== undefined) return // já checado/carregando
-    setKitPorItem((prev) => ({ ...prev, [it.item_id]: 'carregando' }))
-    api.get(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/kit`)
-      .then((r) => {
-        const d = r.data
-        if (d && d.eh_kit) {
-          setKitPorItem((prev) => ({ ...prev, [it.item_id]: d as KitInfo }))
-          setKitQtds((prev) => {
-            const novo = { ...prev }
-            for (const c of (d.componentes || [])) {
-              if (novo[c.produto_id] === undefined) novo[c.produto_id] = String(c.quantidade_sugerida ?? 0)
-            }
-            return novo
-          })
-        } else {
-          setKitPorItem((prev) => ({ ...prev, [it.item_id]: 'nao' }))
-        }
-      })
-      .catch(() => setKitPorItem((prev) => ({ ...prev, [it.item_id]: 'nao' })))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modoSeparacao, revisao?.embale_id, sepIndex, soEditados, soEmEspera, ordemQtd])
-
-  // Saldo ao vivo: a revisão salva guarda o estoque da 1ª abertura; o item exibido
-  // relê a Olist ao aparecer e a cada 30s enquanto fica na tela.
-  useEffect(() => {
-    if (!modoSeparacao || !revisao) return
-    const lista = listaSeparacao(revisao.itens)
-    const it = lista[Math.min(sepIndex, lista.length - 1)]
-    if (!it || !it.olist_produto_id || it.baixa_aplicada === 1 || itensBaixados[it.item_id]) return
-    const embaleId = revisao.embale_id
-    const atualizar = () => {
-      setSaldoLive((s) => ({ itemId: it.item_id, em: s.itemId === it.item_id ? s.em : null, carregando: true }))
-      api.get(`/embaldes/${embaleId}/itens/${it.item_id}/saldo`)
-        .then((r) => {
-          setRevisao((prev) => prev && prev.embale_id === embaleId
-            ? { ...prev, itens: prev.itens.map((x) => (x.item_id === it.item_id ? { ...x, ...r.data } : x)) }
-            : prev)
-          setSaldoLive({ itemId: it.item_id, em: Date.now(), carregando: false })
-        })
-        .catch(() => setSaldoLive({ itemId: it.item_id, em: Date.now(), carregando: false, erro: true }))
-    }
-    atualizar()
-    const t = setInterval(atualizar, 30000)
-    const tick = setInterval(() => setAgora(Date.now()), 1000)
-    return () => { clearInterval(t); clearInterval(tick) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modoSeparacao, revisao?.embale_id, sepIndex, soEditados, soEmEspera, ordemQtd])
-
-  // Baixa os componentes do kit na Olist (cada um vira uma saída). Retorna true se todos OK.
-  const baixarKitComponentes = async (it: ItemRevisao, kit: KitInfo): Promise<boolean> => {
-    if (!revisao) return false
-    const componentes = kit.componentes.map((c) => ({
-      produto_id: c.produto_id,
-      sku: c.sku,
-      quantidade: Math.max(0, Number(kitQtds[c.produto_id] ?? c.quantidade_sugerida) || 0),
-    }))
-    const resumo = componentes.map((c) => `• ${c.sku || c.produto_id}: ${c.quantidade}`).join('\n')
-    if (!confirm(`Baixar os componentes do kit "${it.titulo_anuncio}" na Olist?\n\n${resumo}\n\nNão há volta.`)) return false
-    try {
-      setBaixandoKit(true)
-      const r = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/baixar-kit`, { componentes })
-      const d = r.data
-      setKitResultado((prev) => ({ ...prev, [it.item_id]: d.resultados || [] }))
-      if (d.todos_ok) {
-        setItensBaixados((prev) => ({ ...prev, [it.item_id]: 1 }))
-        setMessage(d.mensagem || 'Componentes do kit baixados na Olist')
-        return true
-      }
-      setMessage(d.mensagem || 'Alguns componentes do kit falharam')
-      return false
-    } catch (erro: any) {
-      const dados = erro.response?.data || {}
-      setMessage('Erro: ' + (dados.erro || dados.error || String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
-      return false
-    } finally {
-      setBaixandoKit(false)
-    }
-  }
-
-  // Desfaz na Olist a baixa/balanço do item (pela diferença) e o devolve para pendente, para refazer.
-  const [desfazendoId, setDesfazendoId] = useState<number | null>(null)
-  const desfazerItem = async (it: ItemRevisao) => {
-    if (!revisao) return
-    if (!confirm(`Desfazer a baixa/balanço de "${it.titulo_anuncio}"?
-
-O estoque na Olist volta ao que era antes (vendas que caíram no meio são mantidas) e o item fica pendente para refazer.`)) return
-    try {
-      setDesfazendoId(it.item_id)
-      const r = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/desfazer`)
-      setItensBaixados((prev) => { const n = { ...prev }; delete n[it.item_id]; return n })
-      setKitResultado((prev) => { const n = { ...prev }; delete n[it.item_id]; return n })
-      setMessage(r.data?.mensagem || 'Desfeito na Olist')
-      await carregarRevisao(revisao.embale_id)
-    } catch (erro: any) {
-      const dados = erro.response?.data || {}
-      setMessage('Erro: ' + (dados.erro || String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
-    } finally {
-      setDesfazendoId(null)
-    }
-  }
-
-  const carregarInbounds = async () => {
-    try {
-      setLoading(true)
-      const resposta = await api.get('/embaldes?limit=200')
-      setInbounds(resposta.data.items)
-    } catch (erro) {
-      setMessage('Erro ao carregar inbounds: ' + String(erro))
-    } finally {
-      setLoading(false)
-    }
-  }
+  // Estado e ações da revisão/separação (lista de inbounds, baixa, balanço, kit,
+  // em espera, vínculo, saldo ao vivo, retomar posição) — ver separacao/useSeparacaoFull.
+  const {
+    inbounds, loading, setLoading, message, setMessage, carregarInbounds,
+    revisao, setRevisao, revisandoId, setRevisandoId, carregandoRevisao, carregarRevisao,
+    setDeclaracoes, confirmandoBaixa, confirmarBaixa, baixandoItemId, baixarItem, itensBaixados, setItensBaixados,
+    quantidadesFull, setQuantidadesFull, salvandoQuantidadeId, salvarQuantidadeFull,
+    historicoFull, mostrarHistorico, setMostrarHistorico, carregarHistoricoFull,
+    vinculandoItem, buscaTermo, setBuscaTermo, buscaResultados, buscandoOlist, buscaNaoAutorizado, vinculandoProduto,
+    abrirVinculo, fecharVinculo, buscarOlist, vincularAnuncio,
+    balanceandoItem, balanceandoKit, qtdRealConferida, setQtdRealConferida, balanceandoId,
+    abrirBalanceamento, abrirBalanceamentoKit, fecharBalanceamentos, balancearItem, balancearKit,
+    itensEmEspera, marcandoEmEspera, marcarEmEspera,
+    sepIndex, setSepIndex, saldoLive, agora, skuImg,
+    soEditados, setSoEditados, soEmEspera, setSoEmEspera, ordemQtd, setOrdemQtd, listaSeparacao,
+    proximo, anterior,
+    kitPorItem, kitQtds, setKitQtds, kitRealQtds, setKitRealQtds, baixandoKit, kitResultado, baixarKitComponentes,
+    desfazerItem, desfazendoId,
+  } = useSeparacaoFull({
+    modoSeparacao,
+    sincronizarLista: visao === 'lista',
+    aoAbrirRevisao: () => { setInboundSelecionado(null); setFiltroRevisao('todos') },
+  })
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -476,395 +185,6 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       setMessage('Erro ao deletar: ' + (erro.response?.data?.erro || String(erro)))
     } finally {
       setLoading(false)
-    }
-  }
-
-  const NUMERO_WHATSAPP = '5519978149245'
-
-  const balancearItem = async (item: ItemRevisao, embaleId: number) => {
-    if (!qtdRealConferida || qtdRealConferida === '') {
-      setMessage('Digite a quantidade conferida no físico')
-      return
-    }
-
-    // Abre a aba do WhatsApp AINDA no clique (evita bloqueio de pop-up).
-    const real = parseFloat(qtdRealConferida)
-    const vaiPraoFull = Math.round(item.quantidade_full || 0)
-    const haveraDivergencia = real < vaiPraoFull
-    let janelaWhats: Window | null = null
-    if (haveraDivergencia) janelaWhats = window.open('', '_blank')
-
-    try {
-      setBalanceandoId(item.item_id)
-      const resultado = await api.post(`/embaldes/${embaleId}/itens/${item.item_id}/balancear`, {
-        quantidade_real: real
-      })
-
-      setMessage(`Balanço realizado! ${resultado.data.mensagem}`)
-
-      // Divergência: notifica no WhatsApp (produto, qtd real e qtd que vai pro FULL)
-      if (resultado.data.tem_divergencia) {
-        const falta = Math.max(0, vaiPraoFull - real)
-        const mensagem =
-          `⚠️ DIVERGÊNCIA NO INBOUND (FULL)\n\n` +
-          `Produto: ${item.titulo_anuncio}\n` +
-          (item.sku_inbound ? `SKU: ${item.sku_inbound}\n` : '') +
-          `Quantidade real conferida: ${real}\n` +
-          `Quantidade que vai pro FULL: ${vaiPraoFull}\n` +
-          `Falta: ${falta}`
-        const url = `https://wa.me/${NUMERO_WHATSAPP}?text=${encodeURIComponent(mensagem)}`
-        if (janelaWhats) janelaWhats.location.href = url
-        else window.open(url, '_blank')
-      } else if (janelaWhats) {
-        janelaWhats.close()
-      }
-
-      fecharBalanceamentos()
-      await carregarRevisao(embaleId)
-    } catch (erro: any) {
-      if (janelaWhats) janelaWhats.close()
-      const dados = erro.response?.data || {}
-      const base = dados.erro || dados.error || String(erro)
-      setMessage('Erro: ' + base + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
-    } finally {
-      setBalanceandoId(null)
-    }
-  }
-
-  const balancearKit = async (item: ItemRevisao, kit: KitInfo, embaleId: number): Promise<boolean> => {
-    const componentes = kit.componentes.map((c) => {
-      const realTxt = kitRealQtds[c.produto_id]
-      return {
-        produto_id: c.produto_id,
-        sku: c.sku,
-        quantidade_no_kit: c.quantidade_no_kit,
-        quantidade_real: realTxt === '' ? NaN : Number(realTxt),
-        quantidade_baixar: Math.max(0, Number(kitQtds[c.produto_id] ?? c.quantidade_sugerida) || 0),
-        descricao: c.descricao,
-      }
-    })
-    const invalido = componentes.find((c) => !Number.isFinite(c.quantidade_real) || c.quantidade_real < 0)
-    if (invalido) {
-      setMessage(`Informe a quantidade real conferida para todos os componentes do kit.`)
-      return false
-    }
-
-    let janelaWhats: Window | null = null
-    const haveraDivergencia = componentes.some((c) => c.quantidade_real < c.quantidade_baixar)
-    if (haveraDivergencia) janelaWhats = window.open('', '_blank')
-
-    try {
-      setBalanceandoId(item.item_id)
-      const resultado = await api.post(`/embaldes/${embaleId}/itens/${item.item_id}/balancear-kit`, { componentes })
-      const dados = resultado.data || {}
-      setKitResultado((prev) => ({ ...prev, [item.item_id]: dados.resultados || [] }))
-      setMessage(dados.mensagem || 'Balanço dos componentes concluído')
-
-      if (dados.tem_divergencia) {
-        const faltas = (dados.resultados || [])
-          .filter((r: any) => r.status === 'divergencia')
-          .map((r: any) => `- ${r.sku || r.produto_id}: faltam ${r.falta}`)
-          .join('\n')
-        const mensagem =
-          `⚠️ DIVERGÊNCIA NO INBOUND (KIT)\n\n` +
-          `Produto: ${item.titulo_anuncio}\n` +
-          (item.sku_inbound ? `SKU: ${item.sku_inbound}\n` : '') +
-          `Qtd FULL planejada: ${Math.round(item.quantidade_full || 0)} kit(s)\n\n` +
-          `Componentes com falta:\n${faltas || '- conferir manualmente'}`
-        const url = `https://wa.me/${NUMERO_WHATSAPP}?text=${encodeURIComponent(mensagem)}`
-        if (janelaWhats) janelaWhats.location.href = url
-        else window.open(url, '_blank')
-      } else if (janelaWhats) {
-        janelaWhats.close()
-      }
-
-      if (dados.todos_ok) {
-        setItensBaixados((prev) => ({ ...prev, [item.item_id]: Math.round(item.quantidade_full || 0) }))
-      }
-
-      fecharBalanceamentos()
-      await carregarRevisao(embaleId)
-      return !!dados.todos_ok
-    } catch (erro: any) {
-      if (janelaWhats) janelaWhats.close()
-      const dados = erro.response?.data || {}
-      if (Array.isArray(dados.resultados)) {
-        // 502 parcial: mostra o que deu certo/errado por componente em vez de só "502"
-        setKitResultado((prev) => ({ ...prev, [item.item_id]: dados.resultados }))
-        const falhas = dados.resultados
-          .filter((r: any) => r.sucesso === false && r.detalhe)
-          .map((r: any) => `${r.sku || r.produto_id}: ${r.detalhe}`)
-          .join(' | ')
-        setMessage('Erro: ' + (dados.mensagem || 'falha no balanço do kit') + (falhas ? ` — ${falhas}` : ''))
-        return false
-      }
-      const base = dados.erro || dados.error || String(erro)
-      setMessage('Erro: ' + base + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
-      return false
-    } finally {
-      setBalanceandoId(null)
-    }
-  }
-
-  const carregarHistoricoFull = async (embaleId: number) => {
-    try {
-      const resposta = await api.get(`/embaldes/${embaleId}/historico-full`)
-      setHistoricoFull(resposta.data.itens || [])
-      setMostrarHistorico(true)
-    } catch (erro: any) {
-      setMessage('Erro ao carregar histórico: ' + (erro.response?.data?.erro || String(erro)))
-    }
-  }
-
-  const carregarRevisao = async (id: number) => {
-    if (revisandoId === id) {
-      // Toggle: fecha
-      setRevisandoId(null)
-      setRevisao(null)
-      setDeclaracoes({})
-      setQuantidadesFull({})
-      return
-    }
-    try {
-      setCarregandoRevisao(true)
-      // Visões mutuamente exclusivas: abrir a revisão fecha a lista de itens.
-      setInboundSelecionado(null)
-      setRevisandoId(id)
-      setRevisao(null)
-      setDeclaracoes({})
-      setItensBaixados({})
-      setQuantidadesFull({})
-      setFiltroRevisao('todos')
-      const resposta = await api.get(`/embaldes/${id}/revisao`)
-      setRevisao(resposta.data)
-      // Retoma de onde parou: posiciona no item salvo no banco (se ainda existir).
-      const itensRev = listaSeparacao(resposta.data.itens || [])
-      const ultimoId = resposta.data.ultimo_item_separacao
-      const idxSalvo = ultimoId != null ? itensRev.findIndex((it) => it.item_id === ultimoId) : -1
-      setSepIndex(idxSalvo >= 0 ? idxSalvo : 0)
-      const planejadas: Record<number, string> = {}
-      for (const it of resposta.data.itens || []) {
-        planejadas[it.item_id] = String(Math.round(it.quantidade_full ?? 0))
-      }
-      setQuantidadesFull(planejadas)
-      // Marca os que já foram baixados antes
-      const jaBaixados: Record<number, number> = {}
-      for (const it of resposta.data.itens || []) {
-        if (it.baixa_aplicada === 1) jaBaixados[it.item_id] = 1
-      }
-      setItensBaixados(jaBaixados)
-      // Recupera o estado "em espera" salvo no banco
-      const emEspera: Record<number, boolean> = {}
-      for (const it of resposta.data.itens || []) {
-        if (it.em_espera === 1) emEspera[it.item_id] = true
-      }
-      setItensEmEspera(emEspera)
-    } catch (erro: any) {
-      setMessage('Erro ao revisar: ' + (erro.response?.data?.erro || String(erro)))
-      setRevisandoId(null)
-    } finally {
-      setCarregandoRevisao(false)
-    }
-  }
-
-  // Salva no banco o produto onde a separação parou (retomar de onde parou).
-  // Fire-and-forget: não trava a navegação se a rede falhar.
-  const salvarPosicaoSeparacao = (embaleId: number, itemId: number) => {
-    api.post(`/embaldes/${embaleId}/posicao-separacao`, { item_id: itemId }).catch(() => { /* posição é best-effort */ })
-  }
-
-  const confirmarBaixa = async () => {
-    if (!revisao) return
-    if (!confirm('Confirmar a baixa EM MASSA na Olist? Isso escreve no estoque real e não há volta.')) return
-    try {
-      setConfirmandoBaixa(true)
-      const resposta = await api.post(`/embaldes/${revisao.embale_id}/confirmar-baixa`, {
-        itens: declaracoes
-      })
-      setMessage(`Sucesso! ${resposta.data.mensagem}`)
-      // Marca os itens baixados localmente
-      const novos: Record<number, number> = { ...itensBaixados }
-      for (const r of resposta.data.resultados || []) {
-        if (r.status === 'ok' || r.status === 'ja_baixado') novos[r.item_id] = r.quantidade_baixada || 0
-      }
-      setItensBaixados(novos)
-    } catch (erro: any) {
-      setMessage('Erro ao confirmar: ' + (erro.response?.data?.erro || String(erro)))
-    } finally {
-      setConfirmandoBaixa(false)
-    }
-  }
-
-  const baixarItem = async (it: ItemRevisao): Promise<boolean> => {
-    if (!revisao) return false
-    const qtd = Math.round(it.quantidade_full)
-    if (!confirm(`Baixar ${qtd} un. de "${it.titulo_anuncio}" na Olist? Não há volta.`)) return false
-    try {
-      setBaixandoItemId(it.item_id)
-      const resposta = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/baixa`, {
-        quantidade: qtd
-      })
-      const r = resposta.data
-      if (r.status === 'ok' || r.status === 'ja_baixado' || r.status === 'zerado') {
-        // FULL = 0 volta 'zerado' com 0 baixado: ainda assim conta como concluído (o valor é só marcador)
-        setItensBaixados({ ...itensBaixados, [it.item_id]: r.quantidade_baixada || qtd || 1 })
-        setMessage(r.mensagem || 'Baixa aplicada')
-        return true
-      } else {
-        const base = r.mensagem || r.erro || 'Não foi possível baixar'
-        setMessage(base + (r.detalhe ? ` — ${r.detalhe}` : ''))
-        return false
-      }
-    } catch (erro: any) {
-      const dados = erro.response?.data || {}
-      const base = dados.erro || dados.error || String(erro)
-      setMessage('Erro: ' + base + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
-      return false
-    } finally {
-      setBaixandoItemId(null)
-    }
-  }
-
-  const abrirBalanceamento = (it: ItemRevisao) => {
-    setBalanceandoItem(it)
-    setBalanceandoKit(null)
-    setQtdRealConferida('')
-  }
-
-  const abrirBalanceamentoKit = (it: ItemRevisao, kit: KitInfo) => {
-    setBalanceandoItem(null)
-    setQtdRealConferida('')
-    setBalanceandoKit({ item: it, kit })
-    setKitRealQtds((prev) => {
-      const next = { ...prev }
-      for (const c of kit.componentes) {
-        if (next[c.produto_id] === undefined) next[c.produto_id] = ''
-      }
-      return next
-    })
-  }
-
-  const fecharBalanceamentos = () => {
-    setBalanceandoItem(null)
-    setBalanceandoKit(null)
-    setQtdRealConferida('')
-  }
-
-  const salvarQuantidadeFull = async (it: ItemRevisao) => {
-    if (!revisao) return
-    const bruto = quantidadesFull[it.item_id]
-    const quantidade = Math.max(0, Number(bruto || 0))
-    if (!Number.isFinite(quantidade)) {
-      setMessage('Digite uma quantidade vÃ¡lida para o FULL')
-      return
-    }
-
-    const atual = Number(it.quantidade_full || 0)
-    if (Math.abs(atual - quantidade) < 0.0001) return
-
-    try {
-      setSalvandoQuantidadeId(it.item_id)
-      const resposta = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/quantidade-full`, {
-        quantidade_full: quantidade,
-      })
-      if (resposta.data.pendente !== undefined) {
-        // Operador: virou pedido para o administrador; o FULL continua o de antes.
-        setMessage(resposta.data.mensagem || 'Pedido enviado ao administrador')
-        setQuantidadesFull((anterior) => ({ ...anterior, [it.item_id]: String(Math.round(it.quantidade_full || 0)) }))
-        await carregarRevisao(revisao.embale_id)
-        return
-      }
-      const snapshot: ItemRevisao | undefined = resposta.data.snapshot
-      if (snapshot) {
-        // Só chegamos aqui quando a qtd mudou de fato (gera registro no histórico),
-        // então marca tem_historico_full p/ o filtro "Qtd FULL alterada" refletir na hora.
-        const snapshotMarcado: ItemRevisao = { ...snapshot, tem_historico_full: true }
-        setRevisao((anterior) => anterior ? {
-          ...anterior,
-          resumo: {
-            ...anterior.resumo,
-            com_falta: anterior.itens
-              .map((itemAtual) => itemAtual.item_id === snapshotMarcado.item_id ? snapshotMarcado : itemAtual)
-              .filter((itemAtual) => itemAtual.tem_falta).length,
-          },
-          itens: anterior.itens.map((itemAtual) => itemAtual.item_id === snapshotMarcado.item_id ? snapshotMarcado : itemAtual),
-        } : anterior)
-        setQuantidadesFull((anterior) => ({ ...anterior, [it.item_id]: String(Math.round(snapshot.quantidade_full || 0)) }))
-        if (!snapshot.tem_falta) {
-          setDeclaracoes((anterior) => {
-            const novo = { ...anterior }
-            delete novo[it.item_id]
-            return novo
-          })
-        }
-      }
-      await carregarInbounds()
-    } catch (erro: any) {
-      setQuantidadesFull((anterior) => ({ ...anterior, [it.item_id]: String(Math.round(it.quantidade_full || 0)) }))
-      setMessage('Erro ao ajustar quantidade do FULL: ' + (erro.response?.data?.erro || String(erro)))
-    } finally {
-      setSalvandoQuantidadeId(null)
-    }
-  }
-
-  const abrirVinculo = (it: ItemRevisao) => {
-    setVinculandoItem(it)
-    const termo = it.sku_inbound || it.titulo_anuncio || ''
-    setBuscaTermo(termo)
-    setBuscaResultados([])
-    setBuscaNaoAutorizado(null)
-    if (termo) buscarOlist(termo)
-  }
-
-  const buscarOlist = async (termo: string) => {
-    if (!termo || termo.trim().length < 1) return
-    try {
-      setBuscandoOlist(true)
-      setBuscaNaoAutorizado(null)
-      const resposta = await api.get('/olist/produtos', { params: { q: termo.trim() } })
-      setBuscaResultados(resposta.data.produtos || [])
-      if (resposta.data.nao_autorizado) {
-        setBuscaNaoAutorizado({ url: resposta.data.url_autorizacao })
-      }
-    } catch (erro: any) {
-      setMessage('Erro na busca: ' + (erro.response?.data?.erro || String(erro)))
-    } finally {
-      setBuscandoOlist(false)
-    }
-  }
-
-  const vincularAnuncio = async (produto: any) => {
-    if (!vinculandoItem || !revisao) return
-    // Se o item já foi baixado, trocar o vínculo transfere a baixa: estorna no
-    // produto antigo e baixa no novo. Confirma antes (mexe no estoque da Olist).
-    const jaBaixado = vinculandoItem.baixa_aplicada === 1
-    const qtd = Math.round(Number(vinculandoItem.quantidade_full || 0))
-    if (jaBaixado) {
-      const ok = window.confirm(
-        `Este item já foi baixado.\n\nTrocar o vínculo vai DEVOLVER ${qtd} un ao produto atual ` +
-        `(${vinculandoItem.olist_nome || 'produto antigo'}) e BAIXAR ${qtd} un em "${produto.nome || produto.descricao}".\n\nConfirmar?`
-      )
-      if (!ok) return
-    }
-    try {
-      setVinculandoProduto(true)
-      const resp = await api.post(`/embaldes/${revisao.embale_id}/itens/${vinculandoItem.item_id}/vincular`, {
-        olist_produto_id: produto.id,
-        olist_sku: produto.sku || produto.codigo_produto || '',
-        olist_nome: produto.nome || produto.descricao || '',
-        olist_preco: produto.preco || 0,
-      })
-      setMessage(resp.data?.mensagem || `Vinculado: ${produto.nome || produto.descricao}`)
-      setVinculandoItem(null)
-      setBuscaResultados([])
-      // Recarrega a revisão (agora o item será achado e terá estoque)
-      const id = revisao.embale_id
-      setRevisandoId(null)
-      await carregarRevisao(id)
-    } catch (erro: any) {
-      setMessage('Erro ao vincular: ' + (erro.response?.data?.erro || String(erro)))
-    } finally {
-      setVinculandoProduto(false)
     }
   }
 
@@ -1326,13 +646,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                         // Foto: Olist (primária, vem no item) com o cache do ML como reserva.
                         const img = it.imagem || skuImg[String(it.sku_inbound || '').trim().toUpperCase()]
                         const quantidadeEditavel = quantidadesFull[it.item_id] ?? String(Math.round(it.quantidade_full || 0))
-                        const irPara = (novoIdx: number) => {
-                          const alvo = itens[novoIdx]
-                          if (alvo) salvarPosicaoSeparacao(revisao.embale_id, alvo.item_id)
-                          setSepIndex(novoIdx)
-                        }
-                        const proximo = () => irPara(Math.min(idx + 1, total - 1))
-                        const anterior = () => irPara(Math.max(idx - 1, 0))
+                        // proximo/anterior vêm do hook (salvam a posição e movem o sepIndex na mesma lista).
                         const resolvidos = itens.filter((x) => x.baixa_aplicada === 1 || !!itensBaixados[x.item_id] || !!itensEmEspera[x.item_id]).length
                         return (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -1490,12 +804,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                                     <input
                                       type="checkbox"
                                       checked={emEspera}
-                                      onChange={(e) => {
-                                        const novo = { ...itensEmEspera, [it.item_id]: e.target.checked }
-                                        setItensEmEspera(novo)
-                                        setMarcandoEmEspera(it.item_id)
-                                        api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/em-espera`, { em_espera: e.target.checked ? 1 : 0 }).finally(() => setMarcandoEmEspera(null))
-                                      }}
+                                      onChange={(e) => { marcarEmEspera(it, e.target.checked) }}
                                       disabled={marcandoEmEspera === it.item_id}
                                       style={{ width: '18px', height: '18px', cursor: 'pointer' }}
                                     />
@@ -1876,14 +1185,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
                                           <input
                                             type="checkbox"
                                             checked={itensEmEspera[it.item_id] || false}
-                                            onChange={(e) => {
-                                              const novo = { ...itensEmEspera, [it.item_id]: e.target.checked }
-                                              setItensEmEspera(novo)
-                                              if (revisao) {
-                                                setMarcandoEmEspera(it.item_id)
-                                                api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/em-espera`, { em_espera: e.target.checked ? 1 : 0 }).finally(() => setMarcandoEmEspera(null))
-                                              }
-                                            }}
+                                            onChange={(e) => { marcarEmEspera(it, e.target.checked) }}
                                             disabled={marcandoEmEspera === it.item_id}
                                             style={{ cursor: 'pointer', width: '18px', height: '18px' }}
                                           />
@@ -2265,7 +1567,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       {/* Modal de vínculo manual (item não achado na Olist) */}
       {vinculandoItem && (
         <div
-          onClick={() => { setVinculandoItem(null); setBuscaResultados([]) }}
+          onClick={fecharVinculo}
           style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
         >
           <div
@@ -2274,7 +1576,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', marginBottom: '0.5rem' }}>
               <h3 style={{ margin: 0 }}>Vincular a um anúncio da Olist</h3>
-              <button onClick={() => { setVinculandoItem(null); setBuscaResultados([]) }} style={{ background: 'none', border: 'none', fontSize: '1.4rem', cursor: 'pointer', color: '#999', lineHeight: 1 }}>×</button>
+              <button onClick={fecharVinculo} style={{ background: 'none', border: 'none', fontSize: '1.4rem', cursor: 'pointer', color: '#999', lineHeight: 1 }}>×</button>
             </div>
             <div style={{ fontSize: '0.85rem', color: '#666', marginBottom: '1rem' }}>
               Produto do inbound: <strong>{vinculandoItem.titulo_anuncio}</strong>
