@@ -17,7 +17,7 @@ SEGMENTOS = (
     ("motivo", "danificado", "Motivo da devolução: chegou danificado"),
     ("motivo", "defeito", "Motivo da devolução: produto com defeito"),
 )
-PLATAFORMAS = ("mercado_livre", "shopee")
+PLATAFORMAS = ("mercado_livre", "shopee", "tiktok")
 RESOLVIDAS = {"resolvida", "finalizada"}
 
 
@@ -385,8 +385,8 @@ def _calcular_mes(chave: str, todas: list[dict], faturas: dict) -> dict:
     valores = defaultdict(float)
     sem_custo = 0
     for l in do_ciclo:
-        if l["plataforma"] == "shopee":
-            valores["frete_shopee"] += l["custo_plataforma"] or 0
+        if l["plataforma"] in ("shopee", "tiktok"):  # ML vem da fatura; estas, do que a plataforma informa
+            valores[f"frete_{l['plataforma']}"] += l["custo_plataforma"] or 0
         origem, valor = perda(l)
         if origem and valor is None:
             sem_custo += 1
@@ -394,11 +394,11 @@ def _calcular_mes(chave: str, todas: list[dict], faturas: dict) -> dict:
             valores[f"quebrado_{origem}"] += valor
         valores["garantia"] += _em_garantia(l)
     ml = faturas.get(chave, {"cobrado": 0.0, "estornado": 0.0, "liquido": 0.0, "por_tipo": []})
-    total = ml["liquido"] + valores["frete_shopee"] + valores["quebrado_bancada"] + valores["quebrado_motivo"]
+    total = ml["liquido"] + valores["frete_shopee"] + valores["frete_tiktok"] + valores["quebrado_bancada"] + valores["quebrado_motivo"]
     return {
         "fatura": chave, "inicio": ini.isoformat(), "fim": fim.isoformat(), "aberto": fim >= _agora().date(),
         "frete_ml": ml, "fatura_lida": chave in faturas,
-        **{k: round(valores[k], 2) for k in ("frete_shopee", "quebrado_bancada", "quebrado_motivo", "garantia")},
+        **{k: round(valores[k], 2) for k in ("frete_shopee", "frete_tiktok", "quebrado_bancada", "quebrado_motivo", "garantia")},
         "sem_custo": sem_custo, "total": round(total, 2), "total_com_garantia": round(total + valores["garantia"], 2),
         "devolucoes": {p: sum(1 for l in do_ciclo if l["plataforma"] == p) for p in PLATAFORMAS},
     }

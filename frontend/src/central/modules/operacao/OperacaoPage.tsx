@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import type { Navegacao } from "../../CentralDevolucoes";
 import { BASE_API } from "../../shared/api";
-import { MOTIVO, type Plataforma } from "../../shared/devolucao";
+import { MOTIVO, PLATAFORMAS, type Plataforma } from "../../shared/devolucao";
 import { prazoRestante } from "../../shared/formato";
 import { Icone } from "../../shared/Icone";
 import { ACaminho } from "../../shared/ACaminho";
@@ -203,7 +203,7 @@ export function OperacaoPage({ nav }: { nav: Navegacao }) {
           )}
           <div className="segmentos" role="group" aria-label="Marketplace">
             <button type="button" aria-pressed={!plataforma} onClick={() => setPlataforma("")}>Todos</button>
-            {(["mercado_livre", "shopee"] as Plataforma[]).map((p) => (
+            {PLATAFORMAS.map((p) => (
               <button key={p} type="button" aria-pressed={plataforma === p} onClick={() => setPlataforma(p)}>
                 <LogoPlataforma plataforma={p} tamanho={18} comNome />
               </button>

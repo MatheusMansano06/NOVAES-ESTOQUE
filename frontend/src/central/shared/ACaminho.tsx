@@ -1,11 +1,10 @@
-import type { Plataforma } from "./devolucao";
+import { PLATAFORMAS, type Plataforma } from "./devolucao";
 import { LogoPlataforma } from "./LogoPlataforma";
 import type { Envio } from "./operacao";
 
 export type ACaminhoDados = Record<Plataforma, Record<Envio, number>>;
 const ZERO: Record<Envio, number> = { aguardando_postagem: 0, postado: 0, sem_info: 0 };
-const SEM_DADOS: ACaminhoDados = { mercado_livre: ZERO, shopee: ZERO };
-const PLATAFORMAS: Plataforma[] = ["mercado_livre", "shopee"];
+const SEM_DADOS: ACaminhoDados = { mercado_livre: ZERO, shopee: ZERO, tiktok: ZERO };
 const ROTULO: Record<Exclude<Envio, "sem_info">, string> = { aguardando_postagem: "Não postou ainda", postado: "Postado, a caminho" };
 
 /** Mercadoria a caminho da Novaes por plataforma: o comprador ainda não postou x já postou e está vindo. */

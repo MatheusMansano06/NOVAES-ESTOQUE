@@ -102,6 +102,7 @@ def resolver(bruto: str) -> list[int]:
 LINK_PLATAFORMA = {
     "mercado_livre": lambda d: f"https://www.mercadolivre.com.br/vendas/{d.pacote or d.pedido}/detalhe",
     "shopee": lambda d: f"https://seller.shopee.com.br/portal/sale/return/{d.id_externo}",
+    "tiktok": lambda d: f"https://seller-br.tiktok.com/order/detail?order_no={d.pedido}",
 }
 
 

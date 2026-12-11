@@ -1233,6 +1233,13 @@
   "handler"
  ],
  [
+  "/api/central/tiktok/sincronizar",
+  [
+   "POST"
+  ],
+  "handler"
+ ],
+ [
   "/api/central/olist/pedidos/{numero}",
   [
    "GET"

@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import type { Navegacao } from "../../CentralDevolucoes";
 import { api } from "../../shared/api";
-import { MOTIVO, PLATAFORMA, type Plataforma } from "../../shared/devolucao";
+import { MOTIVO, PLATAFORMA, PLATAFORMAS, type Plataforma } from "../../shared/devolucao";
 import { reais } from "../../shared/formato";
 import { BarrasPorDia, Legenda, LinhasNoTempo, Rosca, type Serie } from "../../shared/graficos";
 import { LogoPlataforma } from "../../shared/LogoPlataforma";
@@ -38,7 +38,7 @@ interface Resumo {
 interface Mes {
   fatura: string; inicio: string; fim: string; aberto: boolean; fatura_lida: boolean; fechado?: boolean; fechado_em?: string;
   frete_ml: { cobrado: number; estornado: number; liquido: number };
-  frete_shopee: number; quebrado_bancada: number; quebrado_motivo: number; sem_custo: number; total: number;
+  frete_shopee: number; frete_tiktok?: number; quebrado_bancada: number; quebrado_motivo: number; sem_custo: number; total: number;
   garantia?: number; total_com_garantia?: number; // mês fechado antes da garantia não tem
 
   devolucoes: Record<Plataforma, number>;
@@ -60,6 +60,7 @@ const LINHAS_MES: [string, (m: Mes) => number, string?][] = [
   ["Estornos do ML (fatura)", (m) => -m.frete_ml.estornado, "bom"],
   ["Frete reverso ML líquido", (m) => m.frete_ml.liquido, "sub-total"],
   ["Frete reverso Shopee", (m) => m.frete_shopee],
+  ["Tarifa e frete retidos TikTok", (m) => m.frete_tiktok ?? 0],
   ["Quebrado, conferido na bancada", (m) => m.quebrado_bancada],
   ["Quebrado, estimado pelo motivo", (m) => m.quebrado_motivo],
   ["Produto em garantia (volta do fornecedor)", (m) => m.garantia ?? 0],
@@ -77,8 +78,7 @@ const DINHEIRO: Serie[] = [
   { chave: "custo", nome: "Custo com devoluções", cor: "#eb6834" },
   { chave: "recuperado", nome: "Recuperado em mediações", cor: "#1baf7a" },
 ];
-const COR_PLATAFORMA: Record<Plataforma, string> = { mercado_livre: "#d99a00", shopee: "#e5482a" };
-const PLATAFORMAS: Plataforma[] = ["mercado_livre", "shopee"];
+const COR_PLATAFORMA: Record<Plataforma, string> = { mercado_livre: "#d99a00", shopee: "#e5482a", tiktok: "#25a4b5" };
 const reaisCurto = (v: number) => (v >= 1000 ? `R$ ${(v / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} mil` : `R$ ${Math.round(v)}`);
 
 function variacao(atual: number, anterior: number, bomQuandoSobe = false) {
@@ -175,7 +175,7 @@ export function BiPage({ nav }: { nav: Navegacao }) {
               </tr>
             ))}
             <tr><td className="sub">Devoluções na Central (ML / Shopee)</td>
-              {mensal?.meses.map((m) => <td key={m.fatura} className="num sub">{m.devolucoes.mercado_livre} / {m.devolucoes.shopee}
+              {mensal?.meses.map((m) => <td key={m.fatura} className="num sub">{m.devolucoes.mercado_livre} / {m.devolucoes.shopee} / {m.devolucoes.tiktok ?? 0}
                 {m.sem_custo > 0 && ` · ${m.sem_custo} sem custo`}</td>)}</tr>
           </tbody>
         </table>

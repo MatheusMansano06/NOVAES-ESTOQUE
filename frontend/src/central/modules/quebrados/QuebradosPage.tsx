@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState, type FormEvent } from "react";
 
 import type { Navegacao } from "../../CentralDevolucoes";
 import { api } from "../../shared/api";
-import type { Plataforma } from "../../shared/devolucao";
+import { PLATAFORMAS, type Plataforma } from "../../shared/devolucao";
 import { reais } from "../../shared/formato";
 import { LogoPlataforma } from "../../shared/LogoPlataforma";
 import { usarDados } from "../../shared/usarDados";
@@ -21,7 +21,6 @@ interface Resposta {
 }
 interface Vigencia { custo: number; vigente_desde: string; registrado_em: string; registrado_por: string | null }
 
-const PLATAFORMAS: Plataforma[] = ["mercado_livre", "shopee"];
 const hoje = () => new Date().toLocaleDateString("sv-SE");
 const ANTES_DE_TUDO = "2000-01-01";
 

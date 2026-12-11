@@ -29,6 +29,7 @@ from app.central import respostas_prontas
 from app.central import retirada_full
 from app.central.shopee.sincronizar import sincronizar as sincronizar_shopee
 from app.central.shopee.sincronizar import sincronizar_falha_entrega
+from app.central.tiktok.sincronizar import sincronizar as sincronizar_tiktok
 
 # ponytail: create_all só cria tabela nova; coluna nova em tabela existente exige migração à mão.
 Base.metadata.create_all(engine)
@@ -286,6 +287,10 @@ async def shopee_sincronizar_falha_entrega(request: Request):
     return await run_in_threadpool(sincronizar_falha_entrega, _q(request, "dias", 15.0, float, 0))
 
 
+async def tiktok_sincronizar(request: Request):
+    return await run_in_threadpool(sincronizar_tiktok, _q(request, "dias", 15.0, float, 0))
+
+
 async def olist_pedido(request: Request):
     return await run_in_threadpool(olist.pedidos_do_marketplace, request.path_params["numero"])
 
@@ -522,6 +527,7 @@ rotas = [
     _rota("/mercado-livre/sincronizar", ml_sincronizar, "POST"),
     _rota("/shopee/sincronizar", shopee_sincronizar, "POST"),
     _rota("/shopee/sincronizar-falha-entrega", shopee_sincronizar_falha_entrega, "POST"),
+    _rota("/tiktok/sincronizar", tiktok_sincronizar, "POST"),
     _rota("/olist/pedidos/{numero}", olist_pedido),
     _rota("/olist/sincronizar-notas-devolucao", olist_sincronizar_notas, "POST"),
     _rota("/olist/depositos", olist_depositos),

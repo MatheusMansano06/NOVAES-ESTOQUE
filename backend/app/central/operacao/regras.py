@@ -60,6 +60,8 @@ def envio_plataforma(plataforma: str, bruto: dict | None) -> str | None:
     dev = (bruto or {}).get("devolucao") or {}
     if plataforma == "mercado_livre":
         return dev.get("status")
+    if plataforma == "tiktok":
+        return dev.get("return_status") or dev.get("cancel_reason")
     rastreio = dev.get("rastreio_reverso")
     # dict de verdade (get_reverse_tracking_info) só às vezes; já veio lista, erro de sync antigo etc — nunca confiar no formato.
     rastreio = rastreio if isinstance(rastreio, dict) else {}
@@ -68,6 +70,9 @@ def envio_plataforma(plataforma: str, bruto: dict | None) -> str | None:
 
 def envio(plataforma: str, bruto: dict | None) -> str:
     bruto_status = (envio_plataforma(plataforma, bruto) or "").upper()
+    if plataforma == "tiktok":
+        return {"BUYER_SHIPPED_ITEM": "postado", "AWAITING_BUYER_SHIP": "aguardando_postagem",
+                "RETURN_OR_REFUND_REQUEST_PENDING": "aguardando_postagem"}.get(bruto_status, "sem_info")
     if plataforma == "mercado_livre":
         if bruto_status == "SHIPPED":
             return "postado"

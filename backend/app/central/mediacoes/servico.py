@@ -11,11 +11,12 @@ from app.central.devolucoes.modelo import Devolucao
 from app.central.devolucoes.servico import publico
 from app.central.mercado_livre import acoes as mercado_livre
 from app.central.shopee import acoes as shopee
+from app.central.tiktok import acoes as tiktok
 from app.central.db import Sessao
 
 from .modelo import DECISIVA, Contestacao
 
-PLATAFORMAS = {"mercado_livre": mercado_livre, "shopee": shopee}
+PLATAFORMAS = {"mercado_livre": mercado_livre, "shopee": shopee, "tiktok": tiktok}
 
 
 def _agora() -> datetime:

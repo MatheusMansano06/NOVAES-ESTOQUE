@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import type { Navegacao } from "../../CentralDevolucoes";
-import type { Plataforma } from "../../shared/devolucao";
+import { PLATAFORMAS, type Plataforma } from "../../shared/devolucao";
 import { LogoPlataforma } from "../../shared/LogoPlataforma";
 import { STATUS, type Status } from "../../shared/operacao";
 import { usarDados } from "../../shared/usarDados";
@@ -17,7 +17,6 @@ interface Atividade {
   itens: Item[];
 }
 
-const PLATAFORMAS: Plataforma[] = ["mercado_livre", "shopee"];
 const hoje = () => new Date().toLocaleDateString("sv-SE"); // yyyy-mm-dd no fuso local
 const hora = (iso: string) => new Date(`${iso}Z`).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); // log grava UTC sem fuso
 const diaExtenso = (iso: string) =>
