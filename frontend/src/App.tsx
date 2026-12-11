@@ -332,7 +332,6 @@ function App() {
   const [mlStatus, setMlStatus] = useState<MlStatus | null>(null)
   const [olistStatus, setOlistStatus] = useState<OlistStatus | null>(null)
   const [gerenciarAberto, setGerenciarAberto] = useState(false)
-  const [sinalGerenciar, setSinalGerenciar] = useState(0)
   // Anúncios pausados sem estoque no Mercado Livre (carrossel no dashboard)
   const [anunciosPausadosSemEstoque, setAnunciosPausadosSemEstoque] = useState<Array<{
     id: string
@@ -895,6 +894,13 @@ function App() {
     !nota ? [] : divergencias.filter((d) => String(d.numero_nf) === String(nota.numero_nf))
 
   const resolverDivergenciaItem = async (itemId: number) => {
+    const div = divergencias.find((d) => d.item_id === itemId)
+    const aviso = div
+      ? `Marcar como resolvida a divergência de "${div.produto}" (${div.codigo})?\n\n` +
+        `NF: ${Math.round(div.quantidade_nf)} un · Confirmado: ${Math.round(div.quantidade_confirmada)} un\n\n` +
+        `O item fica CONFIRMADO com ${Math.round(div.quantidade_confirmada)} un.`
+      : 'Marcar esta divergência como resolvida?'
+    if (!window.confirm(aviso)) return
     const res = await fetch(API_BASE + '/api/resolver-divergencia', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ item_id: itemId })
@@ -927,6 +933,7 @@ function App() {
     setSugestoesSKU([])
     setMostrarManual(false)
     setNotaDetalheAberta(null)
+    setGerenciarAberto(false)
     paginaAntesDoVinculo.current = pagina
     setPagina('relacionamento_produto')
   }
@@ -3886,11 +3893,11 @@ function App() {
         <SeparacaoFull
           divergencias={divergencias.length}
           onGerenciar={() => setGerenciarAberto(true)}
-          sinalRecarga={sinalGerenciar}
+          pausado={gerenciarAberto}
         />
         <GerenciarFull
           aberto={gerenciarAberto}
-          onFechar={() => { setGerenciarAberto(false); setSinalGerenciar((n) => n + 1) }}
+          onFechar={() => setGerenciarAberto(false)}
           qtdDivergencias={divergencias.length}
           divergencias={(irParaHistorico) => (
             <DivergenciasPainel

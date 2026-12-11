@@ -29,15 +29,53 @@ function venceLogo(d?: string | null): boolean {
 }
 
 /** Separação FULL: um item por vez. A lógica (e toda escrita na Olist) vem do useSeparacaoFull. */
-export function SeparacaoFull({ divergencias, onGerenciar, sinalRecarga = 0 }: { divergencias: number; onGerenciar: () => void; sinalRecarga?: number }) {
-  const s = useSeparacaoFull({ manterRevisaoAberta: true })
+export function SeparacaoFull({ divergencias, onGerenciar, pausado = false }: {
+  divergencias: number
+  onGerenciar: () => void
+  /** Painel Gerenciar aberto por cima: teclado e ação principal ficam parados. */
+  pausado?: boolean
+}) {
+  // Com o painel aberto quem sincroniza a lista é ele (evita duas chamadas a cada 20s).
+  const s = useSeparacaoFull({ manterRevisaoAberta: true, sincronizarLista: !pausado })
 
-  // O painel Gerenciar pode ter subido/alterado inbounds: relê a lista ao fechá-lo (sem F5).
-  const recarregarRef = useRef(s.recarregarInbounds)
-  recarregarRef.current = s.recarregarInbounds
+  // O painel Gerenciar pode mudar o Vai pro FULL / em espera dos itens: ao fechar (por qualquer
+  // caminho) relê a revisão no mesmo item. Da abertura do painel até a releitura chegar, nada de
+  // baixa — senão ela sairia com a quantidade antiga.
+  const [precisaReler, setPrecisaReler] = useState(false)
+  const [relendo, setRelendo] = useState(false)
+  const relerRef = useRef(s.recarregarRevisao)
+  relerRef.current = s.recarregarRevisao
+  const pausadoRef = useRef(pausado)
+  pausadoRef.current = pausado
+  // Cada abertura do painel é uma geração: releitura que começou antes dela não destrava.
+  const geracao = useRef(0)
+  const relendoRef = useRef(false)
+  const reler = async (): Promise<void> => {
+    if (relendoRef.current) return // uma releitura por vez (respostas em ordem)
+    relendoRef.current = true
+    setRelendo(true)
+    const g = geracao.current
+    let ok = false
+    try {
+      ok = await relerRef.current()
+    } finally {
+      relendoRef.current = false
+      setRelendo(false)
+    }
+    if (!ok) return
+    if (g === geracao.current) setPrecisaReler(false)
+    else if (!pausadoRef.current) void reler()
+  }
   useEffect(() => {
-    if (sinalRecarga > 0) recarregarRef.current()
-  }, [sinalRecarga])
+    if (!pausado) return
+    geracao.current += 1
+    setPrecisaReler(true)
+  }, [pausado])
+  useEffect(() => {
+    if (!pausado && precisaReler) void reler()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pausado, precisaReler])
+  const travado = pausado || precisaReler
   const reduzir = useReducedMotion()
   const [folhaEspera, setFolhaEspera] = useState<number | null>(null)
   const [editandoFull, setEditandoFull] = useState(false)
@@ -70,21 +108,27 @@ export function SeparacaoFull({ divergencias, onGerenciar, sinalRecarga = 0 }: {
   itemAtual.current = it?.item_id ?? null
   const proximoRef = useRef(s.proximo)
   proximoRef.current = s.proximo
-  const acao = it
-    ? acaoPrincipalDe(s, it, () => { if (itemAtual.current === it.item_id) proximoRef.current() }, () => setFolhaEspera(it.item_id), editandoFull)
-    : null
+  const acao = !it
+    ? null
+    : travado
+      ? { rotulo: 'Atualizando…', desabilitada: true, enter: false }
+      : acaoPrincipalDe(s, it, () => { if (itemAtual.current === it.item_id) proximoRef.current() }, () => setFolhaEspera(it.item_id), editandoFull)
 
   const folhaAberta = folhaEspera !== null || !!s.balanco.item || !!s.balanco.kit || !!s.vincular.item
   const navegacaoTravada = s.baixando || s.balanco.processandoId !== null
 
   // Teclado: ← → navegam; Enter = clique na ação principal (com a mesma confirmação).
+  // Enter dispara no keyup, armado por um keydown (sem repetição) no MESMO item: segurar a
+  // tecla não chega ao confirm(), e o Enter que aceita o confirm não arma outra baixa.
+  const enterArmado = useRef<number | null>(null)
   const teclaRef = useRef<(e: KeyboardEvent) => void>(() => {})
   teclaRef.current = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || folhaAberta) return
+    const desarmar = () => { if (e.key === 'Enter') enterArmado.current = null }
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || folhaAberta || travado) return desarmar()
     const alvo = e.target as HTMLElement | null
-    if (alvo?.closest('input, textarea, select, [contenteditable="true"], [role="tablist"], [role="dialog"]')) return
+    if (alvo?.closest('input, textarea, select, [contenteditable="true"], [role="tablist"], [role="dialog"], [aria-modal="true"]')) return desarmar()
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      if (navegacaoTravada) return
+      if (e.type !== 'keydown' || navegacaoTravada) return
       e.preventDefault()
       if (e.key === 'ArrowLeft') s.anterior()
       else s.proximo()
@@ -92,16 +136,26 @@ export function SeparacaoFull({ divergencias, onGerenciar, sinalRecarga = 0 }: {
     }
     if (e.key === 'Enter') {
       // Botão/link focado: o próprio navegador já clica nele.
-      if (alvo?.closest('button, a, [role="button"]')) return
-      if (e.repeat || !acao || !acao.enter || acao.desabilitada || acao.carregando || !acao.executar) return
+      if (alvo?.closest('button, a, [role="button"]')) return desarmar()
+      if (!it || !acao || !acao.enter || acao.desabilitada || acao.carregando || !acao.executar) return desarmar()
       e.preventDefault()
+      if (e.type === 'keydown') {
+        if (!e.repeat) enterArmado.current = it.item_id
+        return
+      }
+      if (enterArmado.current !== it.item_id) return desarmar()
+      enterArmado.current = null
       acao.executar()
     }
   }
   useEffect(() => {
     const ouvir = (e: KeyboardEvent) => teclaRef.current(e)
     window.addEventListener('keydown', ouvir)
-    return () => window.removeEventListener('keydown', ouvir)
+    window.addEventListener('keyup', ouvir)
+    return () => {
+      window.removeEventListener('keydown', ouvir)
+      window.removeEventListener('keyup', ouvir)
+    }
   }, [])
 
   const listaPronta = listaCarregada.current && !s.loading
@@ -198,6 +252,18 @@ export function SeparacaoFull({ divergencias, onGerenciar, sinalRecarga = 0 }: {
 
       {s.carregando || (s.inboundId !== null && !s.revisao) ? (
         <div className="nvs-sep-carregando">Carregando itens…</div>
+      ) : precisaReler && !pausado ? (
+        // Painel fechou: o cartão só volta com os números relidos do servidor.
+        relendo ? (
+          <div className="nvs-sep-carregando">Atualizando itens…</div>
+        ) : (
+          <EstadoVazio
+            icone={<Icone.alerta tamanho={28} />}
+            titulo="Não foi possível atualizar os itens"
+            texto="A baixa fica parada até os números virem do servidor."
+            acao={<Botao variante="secundario" onClick={() => void reler()}>Tentar de novo</Botao>}
+          />
+        )
       ) : !s.revisao ? (
         <EstadoVazio
           icone={<Icone.alerta tamanho={28} />}

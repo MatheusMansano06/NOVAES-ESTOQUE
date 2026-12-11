@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Botao, Cartao, Selo } from '../../ui/primitivos'
 import { Icone } from '../../ui/icones'
+import { inteiroNaoNegativo } from './useSeparacaoFull'
 import type { SeparacaoFull as Sep } from './useSeparacaoFull'
 import type { EstadoItem, ItemRevisao } from './tipos'
 
@@ -90,8 +91,14 @@ export function CartaoItem({ s, it, acao, onEmEspera, onFaltouPeca, onEditandoFu
     if (cancelarEdicao.current) { cancelarEdicao.current = false; setEditando(null); return }
     const txt = editando.trim()
     setEditando(null)
-    const n = Number(txt)
-    if (txt === '' || !Number.isFinite(n) || n < 0 || Math.abs(n - (it.quantidade_full || 0)) < 0.0001) return
+    if (txt === '') return
+    // Só inteiro: o número salvo (e depois baixado) é exatamente o que o operador digitou.
+    const n = inteiroNaoNegativo(txt)
+    if (n === null) {
+      s.setMensagem(`"${txt}" não é um número inteiro de unidades. Vai pro FULL continua ${qtdFull}.`, 'erro')
+      return
+    }
+    if (n === (it.quantidade_full || 0)) return
     await s.salvarQtdFull(it, n)
   }
 

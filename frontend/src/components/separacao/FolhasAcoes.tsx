@@ -1,6 +1,7 @@
 // Folhas de "Faltou peça" (balanço simples e de kit) e "Vincular na Olist".
 // Mesmo conteúdo e regras dos modais do GestaoInbound; toda a lógica vem do hook.
 import { Botao } from '../../ui/primitivos'
+import { inteiroNaoNegativo } from './useSeparacaoFull'
 import type { SeparacaoFull as Sep } from './useSeparacaoFull'
 import { Folha } from './FolhaEmEspera'
 
@@ -8,8 +9,10 @@ export function FolhaBalanco({ s }: { s: Sep }) {
   const it = s.balanco.item
   if (!it) return null
   const full = Math.round(it.quantidade_full)
-  const real = s.balanco.qtdReal !== '' ? parseInt(s.balanco.qtdReal) : null
-  const valido = real !== null && Number.isFinite(real) && real >= 0
+  // Mesma regra do envio (inteiroNaoNegativo): o número mostrado é o número enviado.
+  const real = inteiroNaoNegativo(s.balanco.qtdReal)
+  const valido = real !== null
+  const naoInteiro = s.balanco.qtdReal.trim() !== '' && !valido
   const divergente = valido && (real as number) < full
   const processando = s.balanco.processandoId !== null
   const confirmar = () => { if (valido && !processando) s.balanco.confirmar() }
@@ -30,6 +33,9 @@ export function FolhaBalanco({ s }: { s: Sep }) {
           autoFocus
         />
       </label>
+      {naoInteiro && (
+        <div className="nvs-sep-aviso is-erro" role="alert">Digite um número inteiro de unidades (sem vírgula).</div>
+      )}
       {divergente ? (
         <div className="nvs-sep-aviso">
           <div>
@@ -47,7 +53,7 @@ export function FolhaBalanco({ s }: { s: Sep }) {
           <div>
             <strong>O que vai acontecer:</strong>
             <ul className="nvs-folha__lista">
-              <li>Olist será atualizada para {s.balanco.qtdReal || '?'} un (corrigindo erros)</li>
+              <li>Olist será atualizada para {valido ? real : '?'} un (corrigindo erros)</li>
               <li>Será descontado {full} un para o FULL</li>
               <li>Sobra: {valido ? Math.max(0, (real as number) - full) : '?'} un disponível</li>
             </ul>

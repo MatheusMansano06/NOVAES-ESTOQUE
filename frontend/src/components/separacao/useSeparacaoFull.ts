@@ -8,6 +8,12 @@ import type {
 const SHARED_SYNC_INTERVAL_MS = 20000
 const NUMERO_WHATSAPP = '5519978149245'
 
+/** Quantidade digitada → inteiro ≥ 0, ou null (vazio, fração, texto). Uma só regra p/ mostrar e enviar. */
+export function inteiroNaoNegativo(txt: string | number | null | undefined): number | null {
+  const t = String(txt ?? '').trim()
+  return /^\d+$/.test(t) ? Number(t) : null
+}
+
 export interface OpcoesSeparacaoFull {
   /** Liga foto do ML, detecção de kit e saldo ao vivo. Padrão: true. */
   modoSeparacao?: boolean
@@ -287,9 +293,9 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
     if (emVoo.current.has(chave)) return
 
     // Abre a aba do WhatsApp AINDA no clique (evita bloqueio de pop-up).
-    const real = parseFloat(qtdTexto)
-    if (!Number.isFinite(real) || real < 0) {
-      setMessage('Digite a quantidade conferida no físico', 'erro')
+    const real = inteiroNaoNegativo(qtdTexto)
+    if (real === null) {
+      setMessage('Digite a quantidade conferida no físico (número inteiro)', 'erro')
       return
     }
     const vaiPraoFull = Math.round(item.quantidade_full || 0)
@@ -366,7 +372,15 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       const resultado = await api.post(`/embaldes/${embaleId}/itens/${item.item_id}/balancear-kit`, { componentes })
       const dados = resultado.data || {}
       setKitResultado((prev) => ({ ...prev, [item.item_id]: dados.resultados || [] }))
-      setMessage(dados.mensagem || 'Balanço dos componentes concluído')
+      if (dados.todos_ok) {
+        setMessage(dados.mensagem || 'Balanço dos componentes concluído')
+      } else {
+        const falhas = (dados.resultados || [])
+          .filter((r: any) => r && r.sucesso === false)
+          .map((r: any) => `${r.sku || r.produto_id}: ${r.detalhe || r.status}`)
+          .join(' | ')
+        setMessage((dados.mensagem || 'Nem todos os componentes foram concluídos') + (falhas ? ` — ${falhas}` : ''), 'erro')
+      }
 
       if (dados.tem_divergencia) {
         const faltas = (dados.resultados || [])
@@ -485,12 +499,13 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
 
   // Recarga depois de uma ação no item. Padrão: comportamento herdado (toggle fecha a revisão).
   // manterRevisaoAberta: relê a revisão sem fechar e continua no mesmo item (itemId).
-  const recarregarAposAcao = async (embaleId: number, itemId: number) => {
-    if (!manterRevisaoAberta) return carregarRevisao(embaleId)
+  // Retorna false se a releitura falhou (a tela não pode confiar no item exibido).
+  const recarregarAposAcao = async (embaleId: number, itemId: number): Promise<boolean> => {
+    if (!manterRevisaoAberta) { await carregarRevisao(embaleId); return true }
     try {
       const resposta = await api.get(`/embaldes/${embaleId}/revisao`)
       const d: Revisao = resposta.data
-      if (revisandoIdRef.current !== embaleId) return // operador trocou de inbound no meio
+      if (revisandoIdRef.current !== embaleId) return true // operador trocou de inbound no meio
       setRevisao(d)
       const novaLista = listaSeparacao(d.itens || [])
       const idx = novaLista.findIndex((x) => x.item_id === itemId)
@@ -507,8 +522,10 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
       setItensBaixados(jaBaixados)
       setItensEmEspera(emEspera)
       setVersaoRevisao((v) => v + 1)
+      return true
     } catch (erro: any) {
       setMessage('Erro ao recarregar a revisão: ' + (erro.response?.data?.erro || String(erro)), 'erro')
+      return false
     }
   }
 
@@ -605,9 +622,11 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
   // bruto: padrão = o digitado no campo (quantidadesFull). Retorna false se inválido ou se a API falhou.
   const salvarQuantidadeFull = async (it: ItemRevisao, bruto: string | undefined = quantidadesFull[it.item_id]): Promise<boolean> => {
     if (!revisao) return false
-    const quantidade = Math.max(0, Number(bruto || 0))
-    if (!Number.isFinite(quantidade)) {
-      setMessage('Digite uma quantidade vÃ¡lida para o FULL', 'erro')
+    // Só inteiro: o número enviado é exatamente o que o campo mostra.
+    const quantidade = inteiroNaoNegativo(bruto)
+    if (quantidade === null) {
+      setQuantidadesFull((anterior) => ({ ...anterior, [it.item_id]: String(Math.round(it.quantidade_full || 0)) }))
+      setMessage('Vai pro FULL aceita só número inteiro (0 ou mais). Nada foi salvo.', 'erro')
       return false
     }
 
@@ -876,6 +895,15 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
   // Balanço só com inbound aberto e quantidade numérica.
   const embaleAberto = (): number | null => revisandoId ?? null
 
+  // Relê a lista e a revisão aberta sem fechá-la, no mesmo item (ex.: o painel Gerenciar mudou o FULL).
+  const recarregarRevisao = async (): Promise<boolean> => {
+    await carregarInbounds()
+    const id = revisandoIdRef.current
+    if (id === null) return true
+    // Sem item visível (filtro vazio): -1 relê sem mexer no índice.
+    return recarregarAposAcao(id, item?.item_id ?? -1)
+  }
+
   return {
     // ---- Superfície do brief (tela nova) ----
     inboundsAtivos, inboundId: revisandoId, selecionarInbound,
@@ -933,6 +961,7 @@ O estoque na Olist volta ao que era antes (vendas que caíram no meio são manti
     saldoAoVivo: saldoLive, agora,
     carregando: carregandoRevisao, erro, mensagem: message, tomMensagem, setMensagem: setMessage,
     recarregarInbounds: carregarInbounds,
+    recarregarRevisao,
 
     // ---- Nomes originais (consumidos por GestaoInbound) ----
     inbounds, loading, setLoading, message, setMessage, carregarInbounds,
