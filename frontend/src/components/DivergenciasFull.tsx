@@ -34,7 +34,7 @@ export function DivergenciasFull({ onResolver }: { onResolver: () => void }) {
   return (
     <div style={{ border: '1px solid #e0e0e0', borderRadius: '12px', padding: '1.25rem', background: '#fff' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.85rem' }}>
-        <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#c62828' }}>Divergências do FULL</span>
+        <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#c62828' }}>⚠️ Divergências do FULL</span>
         <span style={{ fontSize: '0.78rem', padding: '0.15rem 0.6rem', borderRadius: '999px', background: '#ffebee', color: '#c62828', fontWeight: 700 }}>{itens.length}</span>
       </div>
       {itens.length === 0 ? (
