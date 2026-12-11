@@ -209,6 +209,8 @@ def test_conferencia_timeout_grava_feitos_e_nao_repete(central_kit):
     rota = TestClient(Starlette(routes=central_routes.rotas))
     r = rota.post(f"/api/central/conferencia/{dev}/lancar-estoque", json={})
     assert r.status_code == 409 and r.json()["incerto"] is True, r.text
+    tentativa = {"movimento": r.json()["movimento"], "marcador": r.json()["marcador"]}
+    assert tentativa["movimento"] == "2:vendavel:E" and tentativa["marcador"]
     c = _conf(dev)
     assert c.resultado[0]["feitos"] == ["1:vendavel:E"] and c.resultado[0]["incerto"] == "2:vendavel:E"
     assert c.lancado is None and c.lancando is None
@@ -218,7 +220,7 @@ def test_conferencia_timeout_grava_feitos_e_nao_repete(central_kit):
     assert central_kit.movimentos == [(1, "E", 1), (2, "E", 1)]
 
     # Operador conferiu: não entrou. Só a peça 2 é lançada; a 1 não repete.
-    r = rota.post(f"/api/central/conferencia/{dev}/lancar-estoque", json={"incerto": "nao_foi"})
+    r = rota.post(f"/api/central/conferencia/{dev}/lancar-estoque", json={"incerto": "nao_foi", **tentativa})
     assert r.status_code == 200, r.text
     assert central_kit.movimentos == [(1, "E", 1), (2, "E", 1), (2, "E", 1)]
     assert _conf(dev).lancado is not None
@@ -227,10 +229,38 @@ def test_conferencia_timeout_grava_feitos_e_nao_repete(central_kit):
 def test_conferencia_incerto_que_entrou_nao_relanca(central_kit):
     dev = _devolucao_conferida()
     central_kit.falhar[1] = httpx.ReadTimeout("sem resposta")
-    with pytest.raises(conferencia.LancamentoIncerto):
+    with pytest.raises(conferencia.LancamentoIncerto) as e:
         conferencia.lancar_estoque(dev)
-    conferencia.lancar_estoque(dev, incerto="foi")
+    conferencia.lancar_estoque(dev, incerto="foi", movimento=e.value.movimento, marcador=e.value.marcador)
     assert central_kit.movimentos == [(1, "E", 1), (2, "E", 1)]  # a peça 1 não foi repetida
+
+
+def test_conferencia_resposta_de_tentativa_velha_recusa_409(central_kit):
+    """Tela velha responde "não foi" a uma tentativa anterior: o servidor recusa e não reenvia nada,
+    porque o movimento pode ter entrado na tentativa nova (auditoria: resposta amarrada à tentativa)."""
+    dev = _devolucao_conferida()
+    central_kit.falhar[2] = httpx.ReadTimeout("sem resposta")
+    rota = TestClient(Starlette(routes=central_routes.rotas))
+    velha = rota.post(f"/api/central/conferencia/{dev}/lancar-estoque", json={}).json()
+    # Nova tentativa do mesmo movimento ficou sem resposta (outra tela respondeu "não foi" e a Olist calou de novo).
+    central_kit.falhar[2] = httpx.ReadTimeout("sem resposta")
+    nova = rota.post(f"/api/central/conferencia/{dev}/lancar-estoque",
+                     json={"incerto": "nao_foi", "movimento": velha["movimento"], "marcador": velha["marcador"]})
+    assert nova.status_code == 409 and nova.json()["marcador"] != velha["marcador"], nova.text
+    antes = list(central_kit.movimentos)
+
+    for corpo in ({"incerto": "nao_foi", "movimento": velha["movimento"], "marcador": velha["marcador"]},
+                  {"incerto": "nao_foi"},  # sem dizer qual tentativa
+                  {"incerto": "foi", "movimento": "1:vendavel:E", "marcador": nova.json()["marcador"]}):
+        r = rota.post(f"/api/central/conferencia/{dev}/lancar-estoque", json=corpo)
+        assert r.status_code == 409 and r.json()["incerto"] is True, (corpo, r.text)
+    assert central_kit.movimentos == antes  # nada foi reenviado
+    assert _conf(dev).resultado[0]["incerto"] == "2:vendavel:E"
+
+    r = rota.post(f"/api/central/conferencia/{dev}/lancar-estoque",
+                  json={"incerto": "foi", "movimento": nova.json()["movimento"], "marcador": nova.json()["marcador"]})
+    assert r.status_code == 200, r.text
+    assert central_kit.movimentos == antes and _conf(dev).lancado is not None
 
 
 def test_lancar_estoque_concorrente_so_uma_vez(central_kit, monkeypatch):

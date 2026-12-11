@@ -1478,6 +1478,17 @@ async def vincular_item_embale(request: Request):
             return JSONResponse({
                 "erro": "Este item é um kit já baixado nos componentes: a troca de vínculo não transfere a baixa. "
                         "Desfaça a baixa antes de trocar o vínculo."}, status_code=409)
+        # O operador confirmou "devolver N / baixar N": a transferência só sai com esse mesmo N.
+        esperado = data.get("quantidade_transferir")
+        if precisa_transferir and esperado is not None:
+            try:
+                bate = abs(float(esperado) - qtd_baixada) < 1e-9
+            except (TypeError, ValueError):
+                bate = False
+            if not bate:
+                return JSONResponse({"status": "mudou", "quantidade_baixada": qtd_baixada,
+                                     "erro": (f"A troca de vínculo vai transferir {qtd_baixada:g} un, não {esperado}. "
+                                              "Atualize a tela e confirme de novo.")}, status_code=409)
         mesmo_vinculo = (ItemEmbaleFU.olist_produto_id == str(old_produto_id)) if old_produto_id \
             else ItemEmbaleFU.olist_produto_id.is_(None)
         op_e = {"acao": "troca_vinculo", "movimentos": [_mov(old_produto_id, "E", qtd_baixada)] if precisa_transferir else [],
@@ -2552,6 +2563,55 @@ def _movimentos_desfazer(item_produto_id: str | None, qtd_baixada: float, logs: 
             for pid, v in efeito.items() if abs(v) > 1e-9 and pid not in ja_revertidos]
 
 
+def _plano_desfazer(db, item):
+    """(logs, produto_id, movimentos) do desfazer: o mesmo cálculo serve a prévia (GET) e o lançamento (POST)."""
+    logs = [
+        (l.acao, json.loads(l.detalhes_json) if l.detalhes_json else {})
+        for l in db.query(LogOperacao)
+        .filter(LogOperacao.entidade_tipo == "item_embale", LogOperacao.entidade_id == str(item.id),
+                LogOperacao.acao.in_(_ACOES_ITEM_FULL + ("desfazer_item_full", "desfazer_item_full_parcial",
+                                                         "vinculo_item_inbound")))
+        .order_by(LogOperacao.id.desc())
+        .limit(20)
+    ]
+    produto_id = item.olist_produto_id or _resolver_olist_para_item(item)[0]
+    movs = _movimentos_desfazer(str(produto_id) if produto_id else None, float(item.quantidade_baixada or 0), logs)
+    return logs, produto_id, movs
+
+
+def _chave_movs(movs) -> list:
+    """Forma comparável dos movimentos (prévia confirmada x o que seria lançado agora)."""
+    try:
+        return sorted((str(m["produto_id"]), round(float(m["ajuste"]), 6)) for m in movs or [])
+    except (KeyError, TypeError, ValueError):
+        return [("invalido", 0.0)]
+
+
+async def previa_desfazer_item_embale(request: Request):
+    """
+    GET /api/embaldes/{embale_id}/itens/{item_id}/desfazer
+    SOMENTE LEITURA: o que o desfazer vai lançar na Olist (o confirm mostra estes números; o POST
+    recebe de volta em movimentos_esperados e recusa se mudaram).
+    """
+    db = SessionLocal()
+    try:
+        item = _item_da_rota(db, request)
+        if not item:
+            return JSONResponse({"erro": "Item não encontrado neste inbound"}, status_code=404)
+        estado = item.baixa_aplicada or 0
+        if estado == 2:
+            if _estado_item(item) == "incerto":
+                return JSONResponse(_resposta_incerto(item.id), status_code=409)
+            return JSONResponse({"erro": _MSG_EM_ANDAMENTO}, status_code=409)
+        if estado != 1 and item.foi_balanceado != 1:
+            return JSONResponse({"erro": "Este item não tem baixa nem balanço para desfazer"}, status_code=400)
+        _, _, movs = _plano_desfazer(db, item)
+        return JSONResponse({"item_id": item.id, "movimentos": [
+            {**m, "tipo": "E" if m["ajuste"] > 0 else "S", "quantidade": abs(m["ajuste"])} for m in movs]})
+    finally:
+        db.close()
+
+
 async def desfazer_item_embale(request: Request):
     """
     POST /api/embaldes/{embale_id}/itens/{item_id}/desfazer
@@ -2561,6 +2621,11 @@ async def desfazer_item_embale(request: Request):
     db = SessionLocal()
     reservado = None
     try:
+        try:
+            corpo = await request.json()
+        except Exception:
+            corpo = None
+        corpo = corpo if isinstance(corpo, dict) else {}
         embale_id = int(request.path_params.get("embale_id"))
         item_id = int(request.path_params.get("item_id"))
         embale = db.query(EmbaleFU).filter(EmbaleFU.id == embale_id).first()
@@ -2587,17 +2652,15 @@ async def desfazer_item_embale(request: Request):
             return JSONResponse({"erro": "Este item já está sendo desfeito ou baixado. Atualize a tela."}, status_code=409)
         reservado = estado
 
-        logs = [
-            (l.acao, json.loads(l.detalhes_json) if l.detalhes_json else {})
-            for l in db.query(LogOperacao)
-            .filter(LogOperacao.entidade_tipo == "item_embale", LogOperacao.entidade_id == str(item.id),
-                    LogOperacao.acao.in_(_ACOES_ITEM_FULL + ("desfazer_item_full", "desfazer_item_full_parcial",
-                                                             "vinculo_item_inbound")))
-            .order_by(LogOperacao.id.desc())
-            .limit(20)
-        ]
-        produto_id = item.olist_produto_id or _resolver_olist_para_item(item)[0]
-        movs = _movimentos_desfazer(str(produto_id) if produto_id else None, float(item.quantidade_baixada or 0), logs)
+        logs, produto_id, movs = _plano_desfazer(db, item)
+        # O operador confirmou os movimentos da prévia (GET): se mudaram desde então, não lança nada.
+        esperados = corpo.get("movimentos_esperados")
+        if esperados is not None and _chave_movs(esperados) != _chave_movs(movs):
+            _soltar_item(db, item.id, estado)
+            reservado = None
+            return JSONResponse({"status": "mudou", "movimentos": movs,
+                                 "erro": "O que o desfazer vai lançar mudou desde que você confirmou. Atualize e confira de novo."},
+                                status_code=409)
 
         # O balanço dissolveu o que a NF tinha segurado (auditoria C); desfeito o balanço, volta a segurar.
         segurado_restaurar = None
@@ -3267,6 +3330,7 @@ rotas = [
     Route("/api/embaldes/{embale_id}/itens/{item_id}/balancear-kit", balancear_kit_componentes_embale, methods=["POST"]),
     Route("/api/embaldes/{embale_id}/itens/{item_id}/baixar-kit", baixar_kit_componentes_embale, methods=["POST"]),
     Route("/api/embaldes/{embale_id}/itens/{item_id}/desfazer", desfazer_item_embale, methods=["POST"]),
+    Route("/api/embaldes/{embale_id}/itens/{item_id}/desfazer", previa_desfazer_item_embale, methods=["GET"]),
     Route("/api/embaldes/{embale_id}/itens/{item_id}/incerto", conferir_incerto_item_embale, methods=["GET"]),
     Route("/api/embaldes/{embale_id}/itens/{item_id}/resolver-incerto", resolver_incerto_item_embale, methods=["POST"]),
     Route("/api/embaldes/{embale_id}/historico-full", listar_historico_full_embale, methods=["GET"]),

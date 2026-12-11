@@ -37,13 +37,24 @@ def encerrar_inbounds_vencidos():
         if not vencidos:
             return
 
+        encerrados = 0
         for inbound in vencidos:
+            # Reserva parcial pendente (a NF segurou parte e a baixa não saiu) ou escrita na Olist em voo/
+            # incerta: encerrar sumiria com o segurado sem baixa. Fica aberto até o operador resolver.
+            pendentes = [i.id for i in inbound.itens
+                         if (i.baixa_aplicada or 0) == 2
+                         or ((i.baixa_aplicada or 0) == 0 and (i.quantidade_baixada or 0) > 0)]
+            if pendentes:
+                logger.warning(f"[JOB] Inbound #{inbound.numero_inbound} (id={inbound.id}) venceu mas NÃO foi encerrado: "
+                               f"itens com reserva parcial ou escrita pendente na Olist {pendentes}")
+                continue
+            encerrados += 1
             inbound.status = "encerrado"
             inbound.data_encerramento = agora
             logger.info(f"[JOB] Inbound #{inbound.numero_inbound} (id={inbound.id}) encerrado automaticamente (data limite vencida)")
 
         db.commit()
-        logger.info(f"[JOB] {len(vencidos)} inbound(s) encerrado(s) automaticamente")
+        logger.info(f"[JOB] {encerrados} inbound(s) encerrado(s) automaticamente")
 
     except Exception as e:
         db.rollback()

@@ -358,7 +358,19 @@ async def ml_anuncio_duplicar(request: Request):
         body = {}
     category_id = (body or {}).get("category_id") or None
     novo_titulo = (body or {}).get("titulo") or None
-    result = ml.duplicar_anuncio(item_id, category_id=category_id, novo_titulo=novo_titulo)
+    # estoque: o número que o operador confirmou (prévia GET); a cópia só nasce com ele.
+    result = ml.duplicar_anuncio(item_id, category_id=category_id, novo_titulo=novo_titulo,
+                                 estoque_esperado=(body or {}).get("estoque"))
+    code = 200 if not result.get("erro") else int(result.get("status_code") or 502)
+    return JSONResponse(result, status_code=code)
+
+
+async def ml_anuncio_duplicar_previa(request: Request):
+    """GET — somente leitura: o estoque que a duplicação vai copiar (para o confirm)."""
+    item_id = request.path_params.get("item_id")
+    if not item_id:
+        return JSONResponse({"erro": "item_id obrigatório"}, status_code=400)
+    result = ml.previa_duplicar(item_id)
     code = 200 if not result.get("erro") else int(result.get("status_code") or 502)
     return JSONResponse(result, status_code=code)
 
@@ -660,6 +672,7 @@ rotas = [
     Route("/api/ml/anuncios/{item_id:str}/status", ml_anuncio_status, methods=["POST"]),
     Route("/api/ml/anuncios/{item_id:str}/excluir", ml_anuncio_excluir, methods=["POST"]),
     Route("/api/ml/anuncios/{item_id:str}/duplicar", ml_anuncio_duplicar, methods=["POST"]),
+    Route("/api/ml/anuncios/{item_id:str}/duplicar", ml_anuncio_duplicar_previa, methods=["GET"]),
     Route("/api/ml/categorias", ml_categorias_buscar, methods=["GET"]),
     Route("/api/ml/conta", ml_conta, methods=["GET"]),
     Route("/api/ml/garimpo", ml_garimpo, methods=["GET"]),

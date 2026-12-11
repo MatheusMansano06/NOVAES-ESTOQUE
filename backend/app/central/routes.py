@@ -63,7 +63,8 @@ def _rota(caminho: str, fn, metodo: str = "GET") -> Route:
         try:
             dados = await fn(request)
         except conferencia.LancamentoIncerto as e:
-            return _json({"detail": str(e), "erro": str(e), "incerto": True, "movimento": e.movimento}, 409)
+            return _json({"detail": str(e), "erro": str(e), "incerto": True, "movimento": e.movimento,
+                          "marcador": e.marcador}, 409)
         except conferencia.Travada as e:
             return _json({"detail": str(e)}, 409)
         except olist_client.OlistIncerto as e:
@@ -185,8 +186,9 @@ async def conferencia_lancar_estoque(request: Request):
     """Clique do operador. via_olist: já fez o "devolver produtos" na Olist (estoque no Geral + NF)."""
     corpo = await _corpo(request)
     # incerto: "foi" | "nao_foi" — o operador conferiu na Olist o lançamento que ficou sem resposta.
+    # movimento + marcador: a tentativa a que o operador respondeu (vêm do 409 ou do estoque_resultado).
     return await run_in_threadpool(conferencia.lancar_estoque, _id(request), corpo.get("via_olist") is True,
-                                   corpo.get("incerto"))
+                                   corpo.get("incerto"), corpo.get("movimento"), corpo.get("marcador"))
 
 
 async def conferencia_chamado_manual(request: Request):

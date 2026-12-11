@@ -350,6 +350,13 @@
   "desfazer_item_embale"
  ],
  [
+  "/api/embaldes/{embale_id}/itens/{item_id}/desfazer",
+  [
+   "GET"
+  ],
+  "previa_desfazer_item_embale"
+ ],
+ [
   "/api/embaldes/{embale_id}/itens/{item_id}/incerto",
   [
    "GET"
@@ -559,6 +566,13 @@
    "POST"
   ],
   "ml_anuncio_duplicar"
+ ],
+ [
+  "/api/ml/anuncios/{item_id:str}/duplicar",
+  [
+   "GET"
+  ],
+  "ml_anuncio_duplicar_previa"
  ],
  [
   "/api/ml/categorias",

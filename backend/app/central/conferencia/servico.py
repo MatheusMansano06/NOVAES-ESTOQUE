@@ -168,9 +168,10 @@ class Travada(Exception):
 class LancamentoIncerto(Travada):
     """Um lançamento ficou sem resposta da Olist: só segue depois que o operador confere e diz se entrou."""
 
-    def __init__(self, msg: str, movimento: str | None = None):
+    def __init__(self, msg: str, movimento: str | None = None, marcador: str | None = None):
         super().__init__(msg)
         self.movimento = movimento
+        self.marcador = marcador  # quando a tentativa sem resposta começou: a resposta do operador volta com ele
 
 
 PRAZO_LANCANDO = timedelta(minutes=10)  # reserva de um lançamento que morreu no meio vence depois disto
@@ -391,10 +392,12 @@ def _reservar_lancamento(devolucao_id: int, agora: datetime) -> bool:
         ).values(estoque_lancando_em=agora)).rowcount == 1
 
 
-def lancar_estoque(devolucao_id: int, via_olist: bool = False, incerto: str | None = None) -> list[dict]:
+def lancar_estoque(devolucao_id: int, via_olist: bool = False, incerto: str | None = None,
+                   movimento: str | None = None, marcador: str | None = None) -> list[dict]:
     """Executa na Olist os lançamentos decididos na conferência. Só roda por clique do operador.
     via_olist: o operador já fez o "devolver produtos" da Olist (que devolve ao Geral e gera a NF).
-    incerto: "foi" | "nao_foi" — resposta do operador a um lançamento que ficou sem resposta da Olist."""
+    incerto: "foi" | "nao_foi" — resposta do operador a um lançamento que ficou sem resposta da Olist;
+    movimento + marcador dizem a qual tentativa ele respondeu (tela velha não decide por outra)."""
     agora = _agora()
     with Sessao.begin() as s:
         d = s.get(Devolucao, devolucao_id)
@@ -406,7 +409,7 @@ def lancar_estoque(devolucao_id: int, via_olist: bool = False, incerto: str | No
     if not _reservar_lancamento(devolucao_id, agora):
         raise Travada("O estoque desta devolução está sendo lançado em outra tela. Aguarde e atualize.")
     try:
-        return _lancar(devolucao_id, via_olist, incerto)
+        return _lancar(devolucao_id, via_olist, incerto, movimento, marcador)
     finally:
         with Sessao.begin() as s:
             s.execute(update(Conferencia).where(Conferencia.devolucao_id == devolucao_id,
@@ -414,7 +417,8 @@ def lancar_estoque(devolucao_id: int, via_olist: bool = False, incerto: str | No
                       .values(estoque_lancando_em=None))
 
 
-def _lancar(devolucao_id: int, via_olist: bool, incerto: str | None) -> list[dict]:
+def _lancar(devolucao_id: int, via_olist: bool, incerto: str | None,
+            movimento: str | None = None, marcador: str | None = None) -> list[dict]:
     with Sessao() as s:
         d = s.get(Devolucao, devolucao_id)
         conf = s.scalar(select(Conferencia).filter_by(devolucao_id=d.id))
@@ -429,10 +433,17 @@ def _lancar(devolucao_id: int, via_olist: bool, incerto: str | None) -> list[dic
         if incerto not in ("foi", "nao_foi"):
             raise LancamentoIncerto(f"{MSG_INCERTO} Movimento {pendente['incerto']} da devolução ficou sem "
                                     "confirmação: diga se entrou na Olist antes de lançar de novo.",
-                                    pendente["incerto"])
+                                    pendente["incerto"], pendente.get("incerto_em"))
+        # A resposta vale só para a tentativa que o operador viu: tela velha ("não foi" de uma tentativa
+        # anterior) não reenvia um movimento que pode ter entrado na tentativa nova.
+        if movimento != pendente["incerto"] or marcador != pendente.get("incerto_em"):
+            raise LancamentoIncerto("Esta resposta é de outra tentativa (a tela estava desatualizada). "
+                                    "Atualize, confira a Olist e responda de novo.",
+                                    pendente["incerto"], pendente.get("incerto_em"))
         if incerto == "foi":
             pendente["feitos"] = list(pendente.get("feitos") or []) + [pendente["incerto"]]
         del pendente["incerto"]
+        pendente.pop("incerto_em", None)
         _salvar_resultado(devolucao_id, anteriores)
 
     if via_olist and not _pedido_com_nota(d).get("nota_devolucao"):
@@ -467,23 +478,27 @@ def _lancar(devolucao_id: int, via_olist: bool, incerto: str | None) -> list[dic
                     if chave in feitos or pid in feitos:  # pid solto = registro de antes da transferência
                         continue
                     atual["incerto"] = chave  # em voo: se o processo cair aqui, o próximo clique pergunta
+                    atual["incerto_em"] = _agora().isoformat()  # marca desta tentativa (a resposta volta com ela)
                     _salvar_resultado(devolucao_id, resultado + [atual])
                     olist.movimentar(pid, olist.deposito_id(deposito, d.plataforma), tipo, qtd, custo_do_sku(sku_peca),
                                      f"Central de Devoluções: {d.plataforma} {d.id_externo} (classe {classe})")
                     feitos.append(chave)
                     del atual["incerto"]
+                    atual.pop("incerto_em", None)
                     _salvar_resultado(devolucao_id, resultado + [atual])
             atual.pop("incerto", None)
+            atual.pop("incerto_em", None)
             resultado.append({**atual, "ok": True})
         except (RuntimeError, httpx.HTTPError) as e:
             # Timeout/conexão caída: o movimento em voo pode ter entrado. Fica marcado e o operador confere.
             if not (atual.get("incerto") and eh_incerto(e)):
                 atual.pop("incerto", None)
+                atual.pop("incerto_em", None)
             resultado.append({**atual, "erro": str(e)})
             _salvar_resultado(devolucao_id, resultado)
             if atual.get("incerto"):
                 raise LancamentoIncerto(f"{MSG_INCERTO} Já lançado: {', '.join(feitos) or 'nada'}.",
-                                        atual["incerto"]) from e
+                                        atual["incerto"], atual.get("incerto_em")) from e
             break
     with Sessao.begin() as s:
         conf = s.scalar(select(Conferencia).filter_by(devolucao_id=devolucao_id))

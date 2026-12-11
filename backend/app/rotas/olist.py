@@ -889,6 +889,22 @@ async def atualizar_estoque_olist(request: Request):
         else:
             tipo_olist, qtd_olist, observacao = tipo, quantidade_subir, None
 
+        # O confirm mostrou o número que vai para a Olist: se o servidor chegou a outro (a reserva do
+        # FULL mudou no meio), devolve o segurado, solta os itens e não posta nada.
+        esperado = data.get("quantidade_olist_esperada")
+        if esperado is not None:
+            try:
+                bate = abs(float(esperado) - float(qtd_olist)) < 1e-9
+            except (TypeError, ValueError):
+                bate = False
+            if not bate:
+                # Nada disto foi commitado ainda (segurado do FULL, restaurar): o rollback desfaz tudo.
+                _soltar_itens_nf(db, ids_enviar, agora, forcar)
+                reservados = None
+                return _erro_nf(f"O número mudou desde que você confirmou: iria {'gravar' if tipo_olist == 'B' else 'subir'} "
+                                f"{qtd_olist:g} na Olist, não {esperado}. Atualize e confirme de novo.",
+                                409, mudou=True, quantidade_olist=qtd_olist)
+
         # O que vai ser pedido à Olist: se o processo cair ou a Olist não responder, é com isto
         # que o operador resolve (POST /api/olist/atualizar-estoque/resolver-incerto).
         descritor = {"iniciado_em": agora.isoformat(), "ids": ids_enviar, "item_id": item.id,
