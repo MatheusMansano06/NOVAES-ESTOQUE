@@ -220,10 +220,11 @@ function App() {
   // Estados de navegação
   const [operadorSessao, setOperadorSessaoState] = useState<OperadorSessao | null>(() => getOperadorSessao())
   const [pagina, setPagina] = useState<Pagina>(() => (getOperadorSessao() ? 'inicial' : 'bemvindo'))
-  const [platform, setPlatform] = useState<Platform>(() => {
-    const saved = localStorage.getItem('platform-tab')
-    return (saved === 'ml' || saved === 'shopee' || saved === 'operacao') ? (saved as Platform) : 'ml'
-  })
+  // Fixa no ML: o Hub não tem mais seleção de plataforma (o 'platform-tab' antigo
+  // do localStorage deixava PCs presos no painel da Shopee).
+  const platform = 'ml' as Platform
+  // Tela que abriu o vínculo Olist (relacionamento_produto); pra onde voltar depois da subida.
+  const paginaAntesDoVinculo = useRef<Pagina>('full-operacoes')
   // Porta de entrada: sempre o Hub NVS (PIN se não houver sessão, cartões se houver).
   const [escolhendoPlataforma, setEscolhendoPlataforma] = useState(true)
   const [notaSelecionada, setNotaSelecionada] = useState<NotaFiscal | null>(null)
@@ -771,6 +772,7 @@ function App() {
     setMostrarManual(false)
     setModalOpen(false)
     setNotaDetalheAberta(null)
+    paginaAntesDoVinculo.current = pagina
     setPagina('relacionamento_produto')
     loadNotas()
     loadDivergencias()
@@ -900,6 +902,7 @@ function App() {
     setSugestoesSKU([])
     setMostrarManual(false)
     setNotaDetalheAberta(null)
+    paginaAntesDoVinculo.current = pagina
     setPagina('relacionamento_produto')
   }
 
@@ -1327,12 +1330,13 @@ function App() {
     }
   }
 
-  // Recarrega notas/divergências e volta pra home com o modal da nota atualizado.
+  // Recarrega notas/divergências e volta pra tela de onde o vínculo saiu (Separação FULL ou
+  // Entrada de Produtos, que reabre o modal da nota atualizado) — nunca pro painel antigo.
   // Compartilhado entre a subida normal (handleVincular) e o balanço (handleBalancear).
   const recarregarAposSubida = async () => {
     await loadNotas()
     await loadDivergencias()
-    setPagina('inicial')
+    setPagina(paginaAntesDoVinculo.current)
     setModalDetalhesNFAberto(false)
     setAbaDetalhe('conferencia')
     // Reabrir o modal com a nota ATUALIZADA da API (nao a versao antiga em
@@ -1645,7 +1649,7 @@ function App() {
       onProfileClick={operadorSessao ? trocarOperador : undefined}
       syncTimeLabel={fmtHora(ultimaSincronizacao)}
       onTrocarPlataforma={() => setEscolhendoPlataforma(true)}
-      brandLogo={<img className="nvs-sidebar__brand-default" src="/assets/nvs-tech-logo.jpeg" alt="NVS TECH" />}
+      brandLogo={<img className="nvs-sidebar__brand-default" src="/assets/nvs-tech-logo.png" alt="NVS TECH" />}
     >
       {conteudo}
     </AppShell>
