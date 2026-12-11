@@ -116,5 +116,7 @@ def reprocessar_salvas() -> dict:
     """Recalcula o formato único das devoluções já salvas a partir do bruto guardado (sem chamar a Shopee).
     Usado uma vez quando a regra de normalização muda (ex.: marcas de disputa)."""
     with Sessao() as s:
-        brutos = [d.bruto for d in s.scalars(select(Devolucao).where(Devolucao.plataforma == "shopee")) if (d.bruto or {}).get("devolucao")]
+        # Falha de entrega guarda outro bruto (pedido/pacote, sem "reason" nem extrato): não há o que recalcular nela.
+        brutos = [d.bruto for d in s.scalars(select(Devolucao).where(Devolucao.plataforma == "shopee"))
+                  if "reason" in ((d.bruto or {}).get("devolucao") or {})]
     return {"reprocessadas": devolucoes.salvar([normalizar(b["devolucao"], b.get("financeiro")) for b in brutos])}
