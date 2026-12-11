@@ -1699,6 +1699,11 @@ function App() {
     return <CentralDevolucoes onVoltar={voltarAoHub} />
   }
 
+  // Lista de Compra: tela cheia na linguagem do Hub, fora da casca (menu escuro + barra de topo).
+  if (pagina === 'lista-compra') {
+    return <ListaCompraNova onVoltar={voltarAoHub} />
+  }
+
   // O painel da Shopee é outro: gira em torno da saúde da conta, não do
   // estoque como o do Mercado Livre.
   if (pagina === 'inicial' && platform === 'shopee') {
@@ -2943,15 +2948,6 @@ function App() {
       'Painel Mercado Livre',
       'Acompanhe anuncios, estoque, imagens, precificacao e dimensoes.',
       <AnunciosMercadoLivre onVoltar={voltarParaInicial} />
-    )
-  }
-
-  // ===== PÁGINA DE LISTA DE COMPRA =====
-  if (pagina === 'lista-compra') {
-    return renderComShell(
-      'Lista de Compra',
-      'O que comprar: vendas de 30 dias nas 3 plataformas, estoque Galpão + Full e curva ABC.',
-      <ListaCompraNova />
     )
   }
 
