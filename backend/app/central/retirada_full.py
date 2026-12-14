@@ -10,6 +10,7 @@ from sqlalchemy import Column, DateTime, Float, Integer, String, Text, select
 
 from database import SessionLocal
 from app.central.db import Base, Sessao
+from app.central.conferencia.servico import Travada
 from app.central.financeiro.custos import custo_do_sku
 from app.central.olist import servico as olist
 from app.central.olist.client import MSG_INCERTO, OlistIncerto, eh_incerto
@@ -84,15 +85,34 @@ def identificar(codigo: str) -> dict:
             "sku": sku, "produto_id": produto_id, "custo": _custo(sku)}
 
 
-def dar_entrada(codigo: str, quantidade, operador: str | None = None) -> dict:
+def previa(codigo: str) -> dict:
+    """Produto da etiqueta + o que entra na Olist POR UNIDADE (kit aberto em componentes), para o confirm."""
+    p = identificar(codigo)
+    return {**p, "pecas": [{"sku": sku, "produto_id": pid, "quantidade": qtd}
+                           for pid, sku, qtd in olist.pecas(p["produto_id"], p["sku"], 1)]}
+
+
+def _chaves(pecas) -> list | None:
+    try:
+        return sorted((str(p["produto_id"]), round(float(p["quantidade"]), 6)) for p in pecas)
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def dar_entrada(codigo: str, quantidade, operador: str | None = None, pecas_esperadas: list | None = None) -> dict:
     """Clique do operador. Kit entra por componente (a Olist não aceita lançamento em kit).
+    pecas_esperadas: produto e quantidade que o confirm mostrou; se o kit mudou no meio, não lança nada.
     Só registra na aba Retorno do Full se tudo entrou (kit pela metade já avisa pra lançar o resto à mão)."""
     if isinstance(quantidade, bool) or not isinstance(quantidade, int) or not 1 <= quantidade <= 999:
         raise ValueError("Quantidade deve ser um número inteiro entre 1 e 999.")
     p = identificar(codigo)
     deposito = olist.deposito_id("vendavel", "mercado_livre")
+    pecas = olist.pecas(p["produto_id"], p["sku"], quantidade)
+    if pecas_esperadas is not None and _chaves(pecas_esperadas) != _chaves(
+            [{"produto_id": pid, "quantidade": qtd} for pid, _, qtd in pecas]):
+        raise Travada("O que vai entrar na Olist mudou desde que você confirmou. Nada foi lançado: feche e bipe de novo.")
     feitos = []
-    for pid, sku, qtd in olist.pecas(p["produto_id"], p["sku"], quantidade):
+    for pid, sku, qtd in pecas:
         try:
             olist.movimentar(pid, deposito, "E", qtd, _custo(sku),
                              f"Retirada do Full: etiqueta {p['codigo']} (anúncio {p['item_id']})")

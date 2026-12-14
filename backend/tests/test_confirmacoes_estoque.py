@@ -6,12 +6,18 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from sqlalchemy import update
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from app import jobs, seguranca
+from app.central import retirada_full, routes as central_routes
+from app.central.conferencia import servico as conferencia
+from app.central.db import Sessao
+from app.central.olist import servico as central_olist
 from app.integracoes.mercado_livre import MLIntegration
 from app.models import ItemEstoque
 from app.rotas import inbound, olist as rota_olist
@@ -21,11 +27,13 @@ from database import SessionLocal
 # Fixtures compartilhadas (FakeOlist e inbounds descartáveis).
 from tests.test_guardas_estoque_inbound import OPERADOR, REQ, _item, fake, inbound_teste  # noqa: F401
 from tests.test_guardas_estoque_nf import escritas, nf  # noqa: F401
+from tests.test_rede_incerta_estoque import _conf, _devolucao_conferida, central_kit  # noqa: F401
 
 app_teste = Starlette(routes=[
     Route("/api/e/{embale_id}/i/{item_id}/desfazer", inbound.desfazer_item_embale, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/desfazer", inbound.previa_desfazer_item_embale, methods=["GET"]),
     Route("/api/e/{embale_id}/i/{item_id}/vincular", inbound.vincular_item_embale, methods=["POST"]),
+    Route("/api/e/{embale_id}/i/{item_id}/balancear", inbound.balancear_item_embale, methods=["POST"]),
     Route("/api/atualizar", rota_olist.atualizar_estoque_olist, methods=["POST"]),
 ])
 cliente = TestClient(seguranca.ProtecaoApi(app_teste))
@@ -239,3 +247,128 @@ def test_job_nao_encerra_inbound_com_reserva_parcial_pendente(monkeypatch):
     monkeypatch.setattr(jobs, "SessionLocal", lambda: sessao)
     jobs.encerrar_inbounds_vencidos()
     assert [x.status for x in (segurado, em_voo, limpo)] == ["processando", "processando", "encerrado"]
+
+
+# ---------------------------------------------------------------- correção 1 da Task 5
+
+def test_vincular_sem_confirmar_transferencia_recusa_409(fake, inbound_teste):
+    """Outro aparelho baixou o item; esta tela ainda o mostra pendente e troca o vínculo (manda 0 ou nada)."""
+    eid, (iid,) = inbound_teste([dict(baixa_aplicada=1, quantidade_baixada=6, olist_produto_id="VELHO-2")])
+    for extra in ({}, {"quantidade_transferir": 0}, {"quantidade_transferir": None}):
+        r = cliente.post(f"/api/e/{eid}/i/{iid}/vincular",
+                         json={"olist_produto_id": "NOVO-2", "olist_nome": "n", **extra}, headers=OPERADOR)
+        assert r.status_code == 409 and r.json()["status"] == "mudou", (extra, r.text)
+    assert fake.escritas == []
+    assert (_item(iid).olist_produto_id, _item(iid).baixa_aplicada) == ("VELHO-2", 1)
+
+
+def test_vincular_item_pendente_com_zero_so_troca_o_vinculo(fake, inbound_teste):
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="VELHO-3")])
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/vincular",
+                     json={"olist_produto_id": "NOVO-3", "olist_nome": "n", "quantidade_transferir": 0}, headers=OPERADOR)
+    assert r.status_code == 200, r.text
+    assert fake.escritas == [] and _item(iid).olist_produto_id == "NOVO-3"
+
+
+def test_balanco_com_full_diferente_do_mostrado_recusa_409(fake, inbound_teste):
+    """O modal mostrou FULL 100 com 90 no físico ("NÃO será baixado"); o FULL salvo já era 80."""
+    eid, (iid,) = inbound_teste([dict(quantidade_separada=80, olist_produto_id="BAL-F")])
+    url = f"/api/e/{eid}/i/{iid}/balancear"
+    r = cliente.post(url, json={"quantidade_real": 90, "quantidade_full": 100}, headers=OPERADOR)
+    assert r.status_code == 409 and r.json()["quantidade_full"] == 80, r.text
+    assert fake.escritas == [] and _item(iid).baixa_aplicada == 0  # nada lançado, reserva solta
+
+    r = cliente.post(url, json={"quantidade_real": 90, "quantidade_full": 80}, headers=OPERADOR)
+    assert r.status_code == 200, r.text
+    assert fake.escritas == [("BAL-F", 90.0, "B"), ("BAL-F", 80.0, "S")]
+
+
+@pytest.fixture
+def central(central_kit, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("OLIST_DEPOSITO_VENDAVEL", "1")
+    monkeypatch.setenv("OLIST_DEPOSITO_AVARIA_MERCADO_LIVRE", "2")
+    monkeypatch.setattr(conferencia, "_pedido_com_nota", lambda d: {"nota_devolucao": {"id": 1}})
+    monkeypatch.setattr(central_olist, "pecas", lambda pid, sku, q: [(1, "C1", q), (2, "C2", 3 * q)])
+    central_kit.rota = TestClient(Starlette(routes=central_routes.rotas))
+    return central_kit
+
+
+def _avaria():
+    dev = _devolucao_conferida()
+    with Sessao.begin() as s:
+        s.execute(update(conferencia.Conferencia).where(conferencia.Conferencia.devolucao_id == dev).values(
+            classe="B", lancamentos=[{"sku": "vendido", "deposito": "avaria", "tipo": "E"}]))
+    return dev
+
+
+def _linhas(resposta):
+    assert resposta.status_code == 200, resposta.text
+    return [(m["tipo"], m["quantidade"], m["sku"], m["deposito"]) for m in resposta.json()["movimentos"]]
+
+
+def test_central_previa_da_avaria_lista_saida_e_entrada_por_componente(central):
+    dev = _avaria()
+    url = f"/api/central/conferencia/{dev}/lancar-estoque"
+    previa = central.rota.get(url, params={"via_olist": "1"})
+    assert _linhas(previa) == [("S", 1, "C1", "vendavel"), ("E", 1, "C1", "avaria"),
+                               ("S", 3, "C2", "vendavel"), ("E", 3, "C2", "avaria")]
+    assert central.movimentos == [] and not _conf(dev).resultado  # só leitura
+
+    r = central.rota.post(url, json={"via_olist": True, "movimentos_esperados": previa.json()["movimentos"]})
+    assert r.status_code == 200, r.text
+    assert central.movimentos == [(1, "S", 1), (1, "E", 1), (2, "S", 3), (2, "E", 3)]
+
+
+def test_central_movimentos_diferentes_dos_confirmados_recusa_409(central):
+    dev = _avaria()
+    url = f"/api/central/conferencia/{dev}/lancar-estoque"
+    previa = central.rota.get(url, params={"via_olist": "1"}).json()["movimentos"]
+    for torto in (previa[:-1], [], [{**previa[0], "quantidade": 9}, *previa[1:]], ["x"], 5):
+        r = central.rota.post(url, json={"via_olist": True, "movimentos_esperados": torto})
+        assert r.status_code == 409 and "Nada foi lançado" in r.json()["erro"], (torto, r.text)
+    assert central.movimentos == [] and _conf(dev).lancado is None
+
+
+def test_central_incerto_guarda_o_componente_em_duvida_e_o_que_falta(central):
+    """A peça 1 entrou e a SAÍDA do Geral da peça 2 ficou sem resposta: a dúvida é essa, não o kit nem a avaria."""
+    dev = _avaria()
+    url = f"/api/central/conferencia/{dev}/lancar-estoque"
+    central.falhar[2] = httpx.ReadTimeout("sem resposta")
+    r = central.rota.post(url, json={"via_olist": True})
+    detalhe = {"produto_id": 2, "sku": "C2", "quantidade": 3, "deposito": "vendavel", "tipo": "S"}
+    assert r.status_code == 409 and r.json()["movimento_detalhe"] == detalhe, r.text
+    assert "Saída de 3 un de C2" in r.json()["erro"]
+    assert _conf(dev).resultado[0]["incerto_mov"] == detalhe
+
+    # Sem resposta do operador a prévia também recusa; com ela, mostra só o que falta de verdade.
+    assert central.rota.get(url, params={"via_olist": "1"}).status_code == 409
+    foi = central.rota.get(url, params={"via_olist": "1", "incerto": "foi"})
+    nao = central.rota.get(url, params={"via_olist": "1", "incerto": "nao_foi"})
+    assert _linhas(foi) == [("E", 3, "C2", "avaria")]
+    assert _linhas(nao) == [("S", 3, "C2", "vendavel"), ("E", 3, "C2", "avaria")]
+    assert _conf(dev).resultado[0]["incerto"] == "2:vendavel:S"  # a prévia não respondeu por ele
+
+    antes = len(central.movimentos)
+    r = central.rota.post(url, json={"via_olist": True, "incerto": "foi", "movimento": r.json()["movimento"],
+                                     "marcador": r.json()["marcador"], "movimentos_esperados": foi.json()["movimentos"]})
+    assert r.status_code == 200, r.text
+    assert central.movimentos[antes:] == [(2, "E", 3)]
+    assert not {"incerto", "incerto_em", "incerto_mov"} & set(_conf(dev).resultado[0])
+
+
+def test_retirada_full_previa_abre_o_kit_e_confere_o_confirmado(central, monkeypatch):
+    monkeypatch.setattr(retirada_full, "identificar", lambda c: {
+        "codigo": c, "item_id": "MLB-RI", "titulo": "Kit", "thumbnail": None, "sku": "KIT-X", "produto_id": 100,
+        "custo": None})
+    monkeypatch.setattr(retirada_full, "_custo", lambda sku: None)
+    previa = central.rota.get("/api/central/retirada-full/ABCD12345").json()
+    assert [(p["sku"], p["quantidade"]) for p in previa["pecas"]] == [("C1", 1), ("C2", 3)]
+
+    def entrar(pecas):
+        return central.rota.post("/api/central/retirada-full/ABCD12345/entrada",
+                                 json={"quantidade": 2, "pecas_esperadas": pecas})
+
+    assert entrar(previa["pecas"]).status_code == 409  # quantidades de 1 un: não é o que entraria
+    assert central.movimentos == []
+    assert entrar([{**p, "quantidade": p["quantidade"] * 2} for p in previa["pecas"]]).status_code == 200
+    assert central.movimentos == [(1, "E", 2), (2, "E", 6)]

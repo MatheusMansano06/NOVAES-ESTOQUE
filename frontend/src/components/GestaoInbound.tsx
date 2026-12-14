@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import api from '../services/api'
 import { AVISO_INCERTO, inteiroNaoNegativo, mensagemErro } from '../services/quantidade'
+import { descreverMov, textoIncerto, type MovimentoIncerto } from '../services/incerto'
 
 const SHARED_SYNC_INTERVAL_MS = 20000
 
@@ -66,14 +67,13 @@ interface ItemRevisao {
   imagem?: string | null
   // Estado da escrita na Olist (servidor): 2 = em andamento ou incerta (o operador confere e resolve).
   estado?: 'pendente' | 'baixado' | 'em_andamento' | 'incerto'
-  operacao_incerta?: { acao?: string | null; movimentos: MovimentoOlist[]; iniciado_em?: string | null } | null
+  operacao_incerta?: { acao?: string | null; movimentos: MovimentoIncerto[]; iniciado_em?: string | null } | null
   componentes_feitos?: { produto_id: string; quantidade: number; sku?: string }[]
   ja_segurado?: number          // o que a NF já segurou para o FULL (não sai de novo da Olist)
   quantidade_baixada?: number   // o que saiu da Olist por este item (o desfazer/troca de vínculo devolve isto)
   quantidade_a_baixar?: number  // o número que a baixa vai gravar agora
 }
 
-interface MovimentoOlist { produto_id: string; tipo: string; quantidade: number; sku?: string; saldo_atual?: number | null }
 
 interface Revisao {
   embale_id: number
@@ -389,21 +389,24 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
     const base = `/embaldes/${revisao.embale_id}/itens/${it.item_id}`
     setResolvendoId(it.item_id)
     try {
-      let movs: MovimentoOlist[] = it.operacao_incerta?.movimentos || []
+      let movs: MovimentoIncerto[] = it.operacao_incerta?.movimentos || []
       try {
         movs = (await api.get(`${base}/incerto`)).data?.movimentos || movs  // relê o saldo atual na Olist
       } catch { /* sem a releitura, mostra o que o servidor registrou */ }
       const linhas = movs.length
-        ? movs.map((m) => `• ${m.tipo === 'E' ? 'Entrada' : m.tipo === 'S' ? 'Saída' : 'Balanço (vira)'} de ${m.quantidade} un em ${m.sku || `produto ${m.produto_id}`}`
-          + (m.saldo_atual != null ? ` — saldo agora na Olist: ${m.saldo_atual}` : '')).join('\n')
+        ? movs.map((m) => `• ${descreverMov(m)}` + (m.saldo_atual != null ? ` — saldo agora na Olist: ${m.saldo_atual}` : '')).join('\n')
         : '• (sem movimento registrado)'
-      const efeito = foi
-        ? 'Vou registrar que ENTROU na Olist: o item fica como feito e NADA é lançado de novo.'
-        : 'Vou registrar que NÃO entrou na Olist: o item volta para antes e você poderá fazer de novo.'
-      if (!window.confirm(`"${it.titulo_anuncio}"\n\nLançamento sem resposta da Olist:\n${linhas}\n\n${efeito}\n\nConfirma?`)) return
+      const t = textoIncerto(it.operacao_incerta?.acao, movs)
+      const efeito = foi ? t.efeitoSim : t.efeitoNao
+      if (!window.confirm(`"${it.titulo_anuncio}"\n\n${t.titulo}. Lançamento sem resposta da Olist:\n${linhas}\n\n${efeito}\n\nConfirma?`)) return
       const r = await api.post(`${base}/resolver-incerto`, { foi })
-      setMessage(foi ? 'Registrado: o lançamento entrou na Olist.' : 'Registrado: não entrou. O item voltou para refazer.')
-      if (r.data?.baixa_aplicada === 1) setItensBaixados((prev) => ({ ...prev, [it.item_id]: 1 }))
+      setMessage(`Registrado: ${(foi ? t.sim : t.nao).toLowerCase()}. O item está ${r.data?.baixa_aplicada === 1 ? 'baixado' : 'pendente'}.`)
+      setItensBaixados((prev) => {
+        const n = { ...prev }
+        if (r.data?.baixa_aplicada === 1) n[it.item_id] = 1
+        else delete n[it.item_id]
+        return n
+      })
       await carregarRevisao(revisao.embale_id, true)
     } catch (erro: any) {
       setMessage('Erro: ' + mensagemErro(erro.response?.data, String(erro)))
@@ -421,19 +424,20 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
       return <span style={{ color: '#1565c0', fontWeight: 700, fontSize: compacto ? '0.8rem' : '0.95rem' }}>Baixando…</span>
     }
     const movs = it.operacao_incerta?.movimentos || []
+    const t = textoIncerto(it.operacao_incerta?.acao, movs)
     const ocupado = resolvendoId === it.item_id
     const botao = { padding: compacto ? '0.2rem 0.5rem' : '0.5rem 0.9rem', borderRadius: '6px', fontWeight: 700, fontSize: compacto ? '0.72rem' : '0.85rem', cursor: ocupado ? 'wait' : 'pointer', background: '#fff' }
     return (
       <div role="status" style={{ background: '#fff8e1', border: '1px solid #ffb300', color: '#8d6e00', borderRadius: '8px', padding: compacto ? '0.35rem 0.5rem' : '0.7rem 0.9rem', fontSize: compacto ? '0.75rem' : '0.88rem', textAlign: 'left' }}>
-        <div style={{ fontWeight: 800 }}>⚠️ Baixa incerta — confira a Olist</div>
+        <div style={{ fontWeight: 800 }}>⚠️ {t.titulo} — confira a Olist</div>
         {!compacto && movs.length > 0 && (
           <div style={{ marginTop: '0.25rem' }}>
-            Pedido à Olist: {movs.map((m) => `${m.tipo} ${m.quantidade} un${m.sku ? ` (${m.sku})` : ''}`).join(', ')}
+            Pedido à Olist: {movs.map(descreverMov).join('; ')}
           </div>
         )}
         <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.4rem', flexWrap: 'wrap' }}>
-          <button type="button" disabled={ocupado} onClick={() => resolverIncerto(it, true)} style={{ ...botao, color: '#2e7d32', border: '1px solid #2e7d32' }}>Já baixou</button>
-          <button type="button" disabled={ocupado} onClick={() => resolverIncerto(it, false)} style={{ ...botao, color: '#c62828', border: '1px solid #c62828' }}>Não baixou</button>
+          <button type="button" disabled={ocupado} onClick={() => resolverIncerto(it, true)} style={{ ...botao, color: '#2e7d32', border: '1px solid #2e7d32' }}>{t.sim}</button>
+          <button type="button" disabled={ocupado} onClick={() => resolverIncerto(it, false)} style={{ ...botao, color: '#c62828', border: '1px solid #c62828' }}>{t.nao}</button>
         </div>
       </div>
     )
@@ -597,8 +601,12 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
       return
     }
 
+    const vaiPraoFull = inteiroNaoNegativo(item.quantidade_full ?? 0)
+    if (vaiPraoFull === null) {
+      setMessage(`Erro: o Vai pro FULL (${item.quantidade_full}) não é inteiro. Ajuste antes do balanço.`)
+      return
+    }
     // Abre a aba do WhatsApp AINDA no clique (evita bloqueio de pop-up).
-    const vaiPraoFull = Math.round(item.quantidade_full || 0)
     const haveraDivergencia = real < vaiPraoFull
     let janelaWhats: Window | null = null
     if (haveraDivergencia) janelaWhats = window.open('', '_blank')
@@ -606,7 +614,8 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
     try {
       setBalanceandoId(item.item_id)
       const resultado = await api.post(`/embaldes/${embaleId}/itens/${item.item_id}/balancear`, {
-        quantidade_real: real
+        quantidade_real: real,
+        quantidade_full: vaiPraoFull, // o FULL que o modal mostrou: o servidor recusa (409) se já é outro
       })
 
       setMessage(`Balanço realizado! ${resultado.data.mensagem}`)
@@ -635,7 +644,7 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
       const dados = erro.response?.data || {}
       setMessage(dados.incerto ? AVISO_INCERTO
         : 'Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
-      if (dados.incerto) { fecharBalanceamentos(); await carregarRevisao(embaleId, true) }
+      if (dados.incerto || dados.status === 'mudou') { fecharBalanceamentos(); await carregarRevisao(embaleId, true) }
     } finally {
       setBalanceandoId(null)
     }
@@ -891,13 +900,23 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
     }
   }
 
+  // O balanço mostra e baixa o Vai pro FULL: não abre com a edição aberta ou ainda sendo salva
+  // (clicar em Balanço logo após digitar dispara o salvar no blur e o modal pegaria o número velho).
+  const fullInstavel = (it: ItemRevisao) => {
+    if (!editandoFull(it) && !emVoo.current.has(`full-${it.item_id}`)) return false
+    setMessage('Espere salvar o "Vai pro FULL" e abra o balanço de novo: ele usa esse número.')
+    return true
+  }
+
   const abrirBalanceamento = (it: ItemRevisao) => {
+    if (fullInstavel(it)) return
     setBalanceandoItem(it)
     setBalanceandoKit(null)
     setQtdRealConferida('')
   }
 
   const abrirBalanceamentoKit = (it: ItemRevisao, kit: KitInfo) => {
+    if (fullInstavel(it)) return
     setBalanceandoItem(null)
     setQtdRealConferida('')
     setBalanceandoKit({ item: it, kit })
@@ -1030,7 +1049,7 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
         olist_sku: produto.sku || produto.codigo_produto || '',
         olist_nome: produto.nome || produto.descricao || '',
         olist_preco: produto.preco || 0,
-        ...(transfere ? { quantidade_transferir: qtd } : {}),
+        quantidade_transferir: transfere ? qtd : 0, // sempre: 0 = "não espero transferência" (o servidor recusa se houver)
       })
       setMessage(resp.data?.mensagem || `Vinculado: ${produto.nome || produto.descricao}`)
       setVinculandoItem(null)
@@ -1042,7 +1061,7 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
     } catch (erro: any) {
       const dados = erro.response?.data || {}
       setMessage(dados.incerto ? AVISO_INCERTO : 'Erro ao vincular: ' + mensagemErro(dados, String(erro)))
-      if (dados.incerto) { setVinculandoItem(null); await carregarRevisao(revisao.embale_id, true) }
+      if (dados.incerto || dados.status === 'mudou') { setVinculandoItem(null); await carregarRevisao(revisao.embale_id, true) }
     } finally {
       setVinculandoProduto(false)
     }

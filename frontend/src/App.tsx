@@ -78,6 +78,7 @@ interface ItemNota {
   olist_sku?: string | null
   estoque_olist_atualizado_em?: string | null
   envio_olist_estado?: 'enviando' | 'incerto' | null  // subida na Olist em voo ou sem resposta
+  envio_olist_incerto?: { produto_id?: string; tipo?: string; quantidade?: number; ids?: number[] } | null  // o que foi pedido
 }
 
 interface ProdutoEstoque {
@@ -1298,7 +1299,12 @@ function App() {
     const efeito = foi
       ? 'Vou registrar que ENTROU na Olist: o item fica como subido e nada é lançado de novo.'
       : 'Vou registrar que NÃO entrou: o item volta a pendente e você poderá subir de novo.'
-    if (!window.confirm(`"${item.descricao}" (${Math.round(item.quantidade_nf)} un na NF)\n\nA subida ficou sem resposta da Olist.\n${efeito}\n\nConfirma?`)) return
+    // O número em dúvida é o que foi pedido à Olist (NF − FULL, ou o total do balanço), não o da NF.
+    const p = item.envio_olist_incerto
+    const pedido = p?.quantidade == null ? 'quantidade não registrada: confira o histórico do produto na Olist'
+      : p.tipo === 'B' ? `balanço: o saldo vira ${p.quantidade} un` : `entrada de ${p.quantidade} un`
+    const grupo = (p?.ids?.length || 0) > 1 ? `\nVale para os ${p!.ids!.length} itens enviados juntos.` : ''
+    if (!window.confirm(`"${item.descricao}"\n\nSubida sem resposta da Olist:\n• ${pedido}${item.olist_sku ? ` em ${item.olist_sku}` : ''}${grupo}\n\n${efeito}\n\nConfirma?`)) return
     try {
       const r = await fetch(`${API_BASE}/api/olist/atualizar-estoque/resolver-incerto`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item_id: item.id, foi }),

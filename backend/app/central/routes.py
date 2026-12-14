@@ -64,9 +64,9 @@ def _rota(caminho: str, fn, metodo: str = "GET") -> Route:
             dados = await fn(request)
         except conferencia.LancamentoIncerto as e:
             return _json({"detail": str(e), "erro": str(e), "incerto": True, "movimento": e.movimento,
-                          "marcador": e.marcador}, 409)
+                          "marcador": e.marcador, "movimento_detalhe": e.detalhe}, 409)
         except conferencia.Travada as e:
-            return _json({"detail": str(e)}, 409)
+            return _json({"detail": str(e), "erro": str(e)}, 409)
         except olist_client.OlistIncerto as e:
             return _json({"erro": str(e), "incerto": True}, 409)
         except LookupError as e:
@@ -188,7 +188,14 @@ async def conferencia_lancar_estoque(request: Request):
     # incerto: "foi" | "nao_foi" — o operador conferiu na Olist o lançamento que ficou sem resposta.
     # movimento + marcador: a tentativa a que o operador respondeu (vêm do 409 ou do estoque_resultado).
     return await run_in_threadpool(conferencia.lancar_estoque, _id(request), corpo.get("via_olist") is True,
-                                   corpo.get("incerto"), corpo.get("movimento"), corpo.get("marcador"))
+                                   corpo.get("incerto"), corpo.get("movimento"), corpo.get("marcador"),
+                                   corpo.get("movimentos_esperados"))
+
+
+async def conferencia_previa_lancamento(request: Request):
+    """Só leitura: os movimentos (kit aberto em componentes) que o lançamento vai postar, para o confirm."""
+    q = request.query_params
+    return await run_in_threadpool(conferencia.previa_lancamento, _id(request), q.get("via_olist") == "1", q.get("incerto"))
 
 
 async def conferencia_chamado_manual(request: Request):
@@ -483,14 +490,15 @@ async def bi_refazer_mes(request: Request):
 
 async def full_identificar(request: Request):
     """Bipou etiqueta do Full: anúncio, SKU e produto na Olist."""
-    return await run_in_threadpool(retirada_full.identificar, request.path_params["codigo"])
+    return await run_in_threadpool(retirada_full.previa, request.path_params["codigo"])
 
 
 async def full_entrada(request: Request):
     """Clique do operador: entrada no depósito vendável da Olist do que voltou do Full."""
     corpo = await _corpo(request)
     operador = (request.headers.get("x-operator-name") or "").strip() or None
-    return await run_in_threadpool(retirada_full.dar_entrada, request.path_params["codigo"], corpo.get("quantidade"), operador)
+    return await run_in_threadpool(retirada_full.dar_entrada, request.path_params["codigo"], corpo.get("quantidade"), operador,
+                                   corpo.get("pecas_esperadas"))
 
 
 async def full_historico(request: Request):
@@ -520,6 +528,7 @@ rotas = [
     _rota("/conferencia/{codigo}", conferencia_buscar),
     _rota("/conferencia/{id:int}", conferencia_registrar, "POST"),
     _rota("/conferencia/{id:int}/lancar-estoque", conferencia_lancar_estoque, "POST"),
+    _rota("/conferencia/{id:int}/lancar-estoque", conferencia_previa_lancamento),
     _rota("/conferencia/{id:int}/chamado-manual", conferencia_chamado_manual, "POST"),
     _rota("/conferencia/{id:int}/chamado-manual/aberto", conferencia_chamado_aberto, "POST"),
     _rota("/conferencia/{id:int}/chamado-manual/resultado", conferencia_chamado_resultado, "POST"),

@@ -1480,15 +1480,17 @@ async def vincular_item_embale(request: Request):
                         "Desfaça a baixa antes de trocar o vínculo."}, status_code=409)
         # O operador confirmou "devolver N / baixar N": a transferência só sai com esse mesmo N.
         esperado = data.get("quantidade_transferir")
-        if precisa_transferir and esperado is not None:
+        # Sem o campo também recusa: a tela não sabia que haveria transferência (baixa feita em outro aparelho).
+        if precisa_transferir:
             try:
                 bate = abs(float(esperado) - qtd_baixada) < 1e-9
             except (TypeError, ValueError):
                 bate = False
             if not bate:
                 return JSONResponse({"status": "mudou", "quantidade_baixada": qtd_baixada,
-                                     "erro": (f"A troca de vínculo vai transferir {qtd_baixada:g} un, não {esperado}. "
-                                              "Atualize a tela e confirme de novo.")}, status_code=409)
+                                     "erro": (f"Este item já foi baixado: trocar o vínculo devolve {qtd_baixada:g} un ao produto "
+                                              f"atual e baixa {qtd_baixada:g} no novo, e não foi isso que a tela confirmou. "
+                                              "Atualize e confirme de novo.")}, status_code=409)
         mesmo_vinculo = (ItemEmbaleFU.olist_produto_id == str(old_produto_id)) if old_produto_id \
             else ItemEmbaleFU.olist_produto_id.is_(None)
         op_e = {"acao": "troca_vinculo", "movimentos": [_mov(old_produto_id, "E", qtd_baixada)] if precisa_transferir else [],
@@ -1747,7 +1749,8 @@ async def balancear_item_embale(request: Request):
     POST /api/embaldes/{embale_id}/itens/{item_id}/balancear
     Faz o balanço de estoque de um item: corrige estoque na Olist e aplica baixa do FULL.
 
-    Body: {"quantidade_real": N}  (quantidade conferida no físico)
+    Body: {"quantidade_real": N, "quantidade_full": M}  (conferida no físico; Vai pro FULL que a tela
+    mostrou: se mudou, a baixa que sairia depois do balanço não é a que o operador viu -> 409)
 
     Fluxo:
     1. Atualiza Olist para quantidade_real (corrige erros passados)
@@ -1799,6 +1802,19 @@ async def balancear_item_embale(request: Request):
         # O que a NF já segurou (relido depois da reserva). O B leva a Olist ao número conferido no
         # físico, que já inclui essas unidades: o segurado deixa de existir (auditoria C).
         segurado_antes = float(item.quantidade_baixada or 0)
+        # Conferido depois da reserva: daqui em diante o Vai pro FULL não muda mais por baixo.
+        esperado_full = data.get("quantidade_full")
+        if esperado_full is not None:
+            planejado = _quantidade_planejada_full(item)
+            try:
+                bate = abs(float(esperado_full) - planejado) < 1e-9
+            except (TypeError, ValueError):
+                bate = False
+            if not bate:
+                _soltar_item(db, item.id, 0)
+                return JSONResponse({"status": "mudou", "quantidade_full": planejado,
+                                     "erro": (f"O Vai pro FULL deste item agora é {planejado:g}, não {esperado_full}. Nada foi "
+                                              "lançado na Olist: atualize e confira o balanço de novo.")}, status_code=409)
 
         # Obter estoque ANTES (sem cache, p/ valor fiel no momento do balanço)
         try:

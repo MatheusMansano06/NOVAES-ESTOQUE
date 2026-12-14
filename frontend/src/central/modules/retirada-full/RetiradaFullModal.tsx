@@ -14,6 +14,8 @@ interface Produto {
   thumbnail: string | null;
   sku: string;
   custo: number | null;
+  /** O que entra na Olist por unidade (kit: um por componente). */
+  pecas: { sku: string; produto_id: number; quantidade: number }[];
 }
 
 interface Entrada extends Produto {
@@ -59,17 +61,18 @@ export function RetiradaFullModal({ codigo, onFechar }: Props) {
       setQuantidade("");
       return;
     }
-    if (!window.confirm(`Dar entrada de ${qtd} un. de ${produto.sku} no estoque vendável da Olist?`)) return;
+    const pecas = produto.pecas.map((p) => ({ ...p, quantidade: p.quantidade * qtd }));
+    const lista = pecas.map((p) => `• Entrada de ${p.quantidade} un de ${p.sku || `produto ${p.produto_id}`}`).join("\n");
+    const kit = pecas.length > 1 || pecas[0]?.sku !== produto.sku ? ` (kit: entra nos componentes)` : "";
+    if (!window.confirm(`Voltaram ${qtd} un de ${produto.sku}${kit}. Lançar no estoque vendável da Olist?\n\n${lista}`)) return;
     setErro(null);
     setLancando(true);
     try {
-      setFeito(await api.post<Entrada>(`/retirada-full/${encodeURIComponent(codigo.trim())}/entrada`, { quantidade: qtd }));
+      setFeito(await api.post<Entrada>(`/retirada-full/${encodeURIComponent(codigo.trim())}/entrada`, { quantidade: qtd, pecas_esperadas: pecas }));
     } catch (e) {
       const semResposta = e instanceof ErroApi && !!e.corpo?.incerto;
       setIncerto(semResposta);
-      setErro(semResposta
-        ? "A Olist não respondeu a tempo. Confira o saldo de " + produto.sku + " na Olist antes de repetir (não lance de novo sem conferir)."
-        : (e as Error).message);
+      setErro((e as Error).message); // incerto: o servidor diz o que já entrou e qual componente ficou em dúvida
     } finally {
       setLancando(false);
     }

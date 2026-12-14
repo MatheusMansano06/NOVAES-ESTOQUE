@@ -473,7 +473,7 @@ def test_desfazer_incerto_confirmado_nao_repete(fake, inbound_teste):
 def test_vincular_baixa_no_novo_incerta_troca_vinculo_e_prende(fake, inbound_teste):
     eid, (iid,) = inbound_teste([dict(baixa_aplicada=1, quantidade_baixada=4, olist_produto_id="VELHO")])
     _respostas(fake, lambda pid, tipo: ESTOQUE_INCERTO if tipo == "S" else True)
-    r = cliente.post(f"/api/e/{eid}/i/{iid}/vincular", json={"olist_produto_id": "NOVO", "olist_nome": "n"},
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/vincular", json={"olist_produto_id": "NOVO", "olist_nome": "n", "quantidade_transferir": 4},
                      headers=OPERADOR)
     assert r.status_code == 409 and r.json()["incerto"] is True
     assert (_item(iid).olist_produto_id, _item(iid).baixa_aplicada) == ("NOVO", 2)
@@ -734,7 +734,7 @@ def test_balanco_com_reserva_nf_grava_so_o_que_saiu(fake, inbound_teste):
     assert (_item(iid).baixa_aplicada, _item(iid).quantidade_baixada) == (1, 10)  # não 4+10
 
     # Troca de vínculo transfere exatamente o que saiu.
-    r = cliente.post(f"/api/e/{eid}/i/{iid}/vincular", json={"olist_produto_id": "BR-2", "olist_nome": "n"},
+    r = cliente.post(f"/api/e/{eid}/i/{iid}/vincular", json={"olist_produto_id": "BR-2", "olist_nome": "n", "quantidade_transferir": 10},
                      headers=OPERADOR)
     assert r.status_code == 200, r.text
     assert fake.escritas[2:] == [("BR-1", 10.0, "E"), ("BR-2", 10.0, "S")]
