@@ -75,7 +75,9 @@ _ISENTOS_ORIGEM = {
     ("POST", "/api/shopee/webhook"),   # push da Shopee Open Platform
 }
 _ORIGEM_DEV = re.compile(r"http://(localhost|127\.0\.0\.1):\d+")
-RECUSA_ORIGEM = {"erro": "Requisição recusada: origem desconhecida"}
+# Quem cai aqui na prática é aba aberta antes do deploy (sem o X-NVS). As telas leem campos diferentes.
+_TEXTO_RECUSA = "Esta tela está desatualizada. Recarregue a página (F5) e tente de novo."
+RECUSA_ORIGEM = {"erro": _TEXTO_RECUSA, "error": _TEXTO_RECUSA, "detail": _TEXTO_RECUSA}
 
 
 def origem_aceita(metodo: str, caminho: str, headers: dict) -> bool:

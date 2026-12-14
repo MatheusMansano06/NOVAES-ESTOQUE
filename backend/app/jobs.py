@@ -39,11 +39,13 @@ def encerrar_inbounds_vencidos():
 
         encerrados = 0
         for inbound in vencidos:
-            # Reserva parcial pendente (a NF segurou parte e a baixa não saiu) ou escrita na Olist em voo/
-            # incerta: encerrar sumiria com o segurado sem baixa. Fica aberto até o operador resolver.
+            # Reserva parcial pendente (a NF segurou parte e a baixa não saiu), kit com só parte dos
+            # componentes baixados, ou escrita na Olist em voo/incerta: encerrar sumiria com o que já
+            # saiu. Fica aberto até o operador resolver.
             pendentes = [i.id for i in inbound.itens
                          if (i.baixa_aplicada or 0) == 2
-                         or ((i.baixa_aplicada or 0) == 0 and (i.quantidade_baixada or 0) > 0)]
+                         or ((i.baixa_aplicada or 0) == 0
+                             and ((i.quantidade_baixada or 0) > 0 or i.componentes_feitos))]
             if pendentes:
                 logger.warning(f"[JOB] Inbound #{inbound.numero_inbound} (id={inbound.id}) venceu mas NÃO foi encerrado: "
                                f"itens com reserva parcial ou escrita pendente na Olist {pendentes}")

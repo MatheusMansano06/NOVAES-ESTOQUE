@@ -162,7 +162,9 @@ def test_lista_operadores_abre_sem_cookie():
 
 
 # --- Bloqueio de origem sem PIN (C4): escrita só das telas do NVS ----------------
-RECUSA = {"erro": "Requisição recusada: origem desconhecida"}
+# Aba aberta antes do deploy não manda o X-NVS: cada tela lê um campo diferente (erro/error/detail).
+_TEXTO_RECUSA = "Esta tela está desatualizada. Recarregue a página (F5) e tente de novo."
+RECUSA = {"erro": _TEXTO_RECUSA, "error": _TEXTO_RECUSA, "detail": _TEXTO_RECUSA}
 
 
 def _de_fora():

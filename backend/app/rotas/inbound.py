@@ -183,7 +183,7 @@ def _tem_progresso(embale) -> bool:
     """Algum item já foi separado, baixado, balanceado, posto em espera ou excluído."""
     return any(
         (i.baixa_aplicada or 0) != 0 or i.foi_balanceado == 1 or i.em_espera == 1
-        or i.nao_enviar == 1 or (i.quantidade_baixada or 0) > 0
+        or i.nao_enviar == 1 or (i.quantidade_baixada or 0) > 0 or bool(i.componentes_feitos)
         for i in embale.itens
     )
 
@@ -1009,6 +1009,11 @@ _HTTP_STATUS = {"em_andamento": 409, "pulado": 409, "excede": 409, "pendente_apr
                 "invalido": 400, "nao_encontrado": 400, "falha": 400}
 
 
+# Filtros da reserva: o item segue na separação (outro aparelho pode excluir/pôr em espera no meio).
+_NA_SEPARACAO = (func.coalesce(ItemEmbaleFU.nao_enviar, 0) == 0, func.coalesce(ItemEmbaleFU.em_espera, 0) == 0)
+_MSG_FORA_SEPARACAO = "Item fora da separação (excluído ou em espera): volte pra separação antes de continuar."
+
+
 def _mov(produto_id, tipo, quantidade, sku=None) -> dict:
     return {"produto_id": str(produto_id), "tipo": tipo, "quantidade": float(quantidade), "sku": sku or ""}
 
@@ -1056,6 +1061,44 @@ def _marcar_incerto(db, item_id) -> None:
         .update({"operacao_pendente": json.dumps(op)}, synchronize_session=False)
     db.commit()
     EM_VOO.pop(("item", item_id), None)
+
+
+def _prender_ou_soltar(db, item_id, em_voo) -> bool:
+    """Exceção no meio de uma escrita reservada. em_voo = movimento pedido à Olist cujo resultado ainda não
+    foi gravado: pode ter entrado, então o item fica preso (True) mesmo que gravar o "incerto" falhe (o prazo
+    de situacao_voo o torna incerto). Sem nada em voo, tudo o que entrou está gravado: solta."""
+    if not em_voo:
+        _soltar_item(db, item_id, 0)
+        return False
+    try:
+        _marcar_incerto(db, item_id)
+    except Exception as e:
+        print(f"[ESTOQUE] item {item_id} segue reservado: não consegui gravar o incerto ({e})")
+        EM_VOO.pop(("item", item_id), None)
+    return True
+
+
+def _recusa_reserva(item, produto_id) -> dict:
+    """Por que a reserva não pegou: o vínculo mudou desde a leitura, ou outra tela está com o item."""
+    if str(item.olist_produto_id or "") != str(produto_id):
+        return {"item_id": item.id, "status": "mudou",
+                "erro": "O produto da Olist vinculado a este item mudou. Nada foi lançado: atualize a tela e confira de novo."}
+    return {"item_id": item.id, "status": "em_andamento", "erro": _MSG_EM_ANDAMENTO}
+
+
+def _gravar_feitos(db, item_id, feitos) -> None:
+    """Componentes do kit que já desceram: grava na hora, para não descer de novo se a próxima falhar."""
+    db.query(ItemEmbaleFU).filter(ItemEmbaleFU.id == item_id) \
+        .update({"componentes_feitos": json.dumps(feitos) if feitos else None}, synchronize_session=False)
+    db.commit()
+
+
+def _saldo_olist(produto_id):
+    """Saldo atual sem cache; None quando não deu para ler (quem chama recusa antes de escrever)."""
+    try:
+        return (olist.obter_estoque(str(produto_id), usar_cache=False) or {}).get("saldo")
+    except Exception:
+        return None
 
 
 def _estado_item(item) -> str:
@@ -1182,13 +1225,14 @@ def _aplicar_baixa_item(db, item, embale, qtd_override=None, reservado=False):
         if recusa:
             return recusa
 
-    produto_id, nome_olist = _resolver_olist_para_item(item)
+    # Só o vínculo salvo: buscar aqui escolheria um produto que o operador nunca viu.
+    produto_id = item.olist_produto_id
     if not produto_id:
         if reservado:
             _soltar_item(db, item.id, 0)
         return {
             "item_id": item.id, "status": "nao_encontrado",
-            "erro": "Produto não encontrado na Olist"
+            "erro": "Este item não tem produto da Olist vinculado. Vincule o item antes de dar baixa."
         }
 
     recusa, qtd_baixar, segurado = _quanto_baixar(item, qtd_override, reservado)
@@ -1206,14 +1250,17 @@ def _aplicar_baixa_item(db, item, embale, qtd_override=None, reservado=False):
     mov = _mov(produto_id, "S", qtd_baixar)
     operacao = {"acao": "baixa", "movimentos": [mov] if qtd_baixar > 0 else [],
                 "se_foi": {"baixa_aplicada": 1, "quantidade_baixar": segurado + qtd_baixar,
-                           "quantidade_baixada": segurado + qtd_baixar, "data_baixa": "agora"},
+                           "quantidade_baixada": segurado + qtd_baixar, "data_baixa": "agora",
+                           # Balanço gravou o saldo real antes da S; se ela entrou, sobra a diferença.
+                           **({"olist_estoque_antes": max(0.0, float(item.olist_estoque_antes or 0) - qtd_baixar)}
+                              if reservado else {})},
                 # Balanço: o B já dissolveu o que a NF segurou; se a S não entrou o item fica sem segurado.
                 "se_nao_foi": {"baixa_aplicada": 0, **({"quantidade_baixada": None} if reservado else {})}}
     if not reservado:
         if _falta(qtd_baixar):
             return _falta(qtd_baixar)
-        if not _reservar_item(db, item.id, 0, operacao=operacao):
-            return {"item_id": item.id, "status": "em_andamento", "erro": _MSG_EM_ANDAMENTO}
+        if not _reservar_item(db, item.id, 0, ItemEmbaleFU.olist_produto_id == produto_id, operacao=operacao):
+            return _recusa_reserva(item, produto_id)
         # Depois da reserva o item foi relido (o commit expira o ORM): confere tudo de novo — excluído,
         # em espera, segurado da NF e FULL podem ter mudado entre a checagem e a reserva (auditoria D).
         recusa = _recusa_item(db, item)
@@ -1465,6 +1512,9 @@ async def vincular_item_embale(request: Request):
             if _estado_item(item) == "incerto":
                 return JSONResponse(_resposta_incerto(item.id), status_code=409)
             return JSONResponse({"erro": _MSG_EM_ANDAMENTO}, status_code=409)
+        if item.componentes_feitos:
+            return JSONResponse({"erro": "Parte dos componentes deste kit já foi baixada na Olist: termine a baixa do kit "
+                                         "antes de trocar o vínculo."}, status_code=409)
         old_produto_id = item.olist_produto_id
         qtd_baixada = float(item.quantidade_baixada or 0)
         precisa_transferir = bool(
@@ -1497,7 +1547,7 @@ async def vincular_item_embale(request: Request):
                 # Estorno entrou: o item deixou de estar baixado no produto antigo (refazer a baixa no novo).
                 "se_foi": {"baixa_aplicada": 0, "quantidade_baixada": None, "data_baixa": None},
                 "se_nao_foi": {"baixa_aplicada": estado}}
-        filtros = [mesmo_vinculo]
+        filtros = [mesmo_vinculo, ItemEmbaleFU.componentes_feitos.is_(None)]
         if precisa_transferir:  # a quantidade estornada é a que li: não mudou entre a leitura e a reserva
             filtros.append(ItemEmbaleFU.quantidade_baixada == item.quantidade_baixada)
         if not _reservar_item(db, item.id, estado, *filtros, operacao=op_e):
@@ -1796,9 +1846,9 @@ async def balancear_item_embale(request: Request):
         op_b = {"acao": "balanco", "movimentos": [_mov(produto_id, "B", quantidade_real)],
                 "se_foi": {"baixa_aplicada": 0, "quantidade_baixada": None, "olist_estoque_antes": quantidade_real},
                 "se_nao_foi": {"baixa_aplicada": 0}}
-        if not _reservar_item(db, item.id, 0, func.coalesce(ItemEmbaleFU.nao_enviar, 0) == 0,
-                              func.coalesce(ItemEmbaleFU.em_espera, 0) == 0, operacao=op_b):
-            return JSONResponse({"erro": _MSG_EM_ANDAMENTO}, status_code=409)
+        if not _reservar_item(db, item.id, 0, *_NA_SEPARACAO, ItemEmbaleFU.olist_produto_id == produto_id,
+                              operacao=op_b):
+            return JSONResponse(_recusa_reserva(item, produto_id), status_code=409)
         # O que a NF já segurou (relido depois da reserva). O B leva a Olist ao número conferido no
         # físico, que já inclui essas unidades: o segurado deixa de existir (auditoria C).
         segurado_antes = float(item.quantidade_baixada or 0)
@@ -1816,10 +1866,14 @@ async def balancear_item_embale(request: Request):
                                      "erro": (f"O Vai pro FULL deste item agora é {planejado:g}, não {esperado_full}. Nada foi "
                                               "lançado na Olist: atualize e confira o balanço de novo.")}, status_code=409)
 
-        # Obter estoque ANTES (sem cache, p/ valor fiel no momento do balanço)
+        # Obter estoque ANTES (sem cache, p/ valor fiel no momento do balanço). Sem ele o Desfazer
+        # proporia o número errado: recusa antes de escrever.
+        estoque_antes = _saldo_olist(produto_id)
+        if estoque_antes is None:
+            _soltar_item(db, item.id, 0)
+            return JSONResponse({"erro": "Não consegui ler o saldo atual na Olist. Nada foi lançado: tente de novo."},
+                                status_code=502)
         try:
-            estoque_antes = (olist.obter_estoque(produto_id, usar_cache=False) or {}).get("saldo", 0) or 0
-
             # Quantidade planejada para o FULL (editavel na revisao)
             qtd_full = _quantidade_planejada_full(item)
 
@@ -1853,6 +1907,7 @@ async def balancear_item_embale(request: Request):
         # B entrou: o que a NF segurou está dentro do número conferido. Grava já (o desfazer devolve
         # o segurado pelo log: segurado_antes).
         item.quantidade_baixada = None
+        item.olist_estoque_antes = float(quantidade_real)  # até a S entrar, é isto que a Olist tem
         db.add(item)
         db.commit()
 
@@ -1915,9 +1970,9 @@ async def balancear_item_embale(request: Request):
         baixa_resultado = _aplicar_baixa_item(db, item, embale, qtd_override=qtd_full, reservado=True)
 
         # 3. Atualizar o item como balanceado.
-        # Olist foi setada para quantidade_real (absoluto) e depois baixou qtd_full,
-        # então o saldo final é (real - full).
-        estoque_depois = max(0.0, float(quantidade_real) - qtd_full)
+        # Olist foi setada para quantidade_real (absoluto); só se a baixa entrou o saldo final é (real - full).
+        baixou = baixa_resultado.get("status") in ("ok", "zerado")
+        estoque_depois = max(0.0, float(quantidade_real) - qtd_full) if baixou else float(quantidade_real)
         item.quantidade_baixar = qtd_full
         item.olist_estoque_antes = estoque_depois  # snapshot da revisão lê isto
         item.falta = max(0.0, qtd_full - quantidade_real)
@@ -1951,6 +2006,14 @@ async def balancear_item_embale(request: Request):
             return JSONResponse({**baixa_resultado, "estoque_olist_antes": estoque_antes,
                                  "quantidade_real_conferida": quantidade_real, "qtd_full_desconta": qtd_full},
                                 status_code=409)
+        if not baixou:
+            return JSONResponse({
+                "item_id": item.id, "status": "baixa_falhou", "baixa_status": baixa_resultado.get("status"),
+                "estoque_olist_antes": estoque_antes, "estoque_olist_depois": estoque_depois,
+                "erro": (f"O balanço entrou (a Olist agora tem {quantidade_real:g} un), mas a baixa de {qtd_full:g} un "
+                         "pro FULL NÃO saiu. O item continua pendente: falta só dar a baixa."),
+                "detalhe": baixa_resultado.get("detalhe") or baixa_resultado.get("erro"),
+            }, status_code=502)
 
         return JSONResponse({
             "item_id": item.id,
@@ -2087,8 +2150,12 @@ async def kit_componentes_embale(request: Request):
 
         # Se o kit real estava numa duplicata (id diferente do vinculado), corrige o
         # vínculo para os próximos acessos apontarem direto ao kit ativo.
+        # Só item pendente: com baixa feita ou escrita em voo o vínculo diz onde o estoque foi mexido.
         if kit_id and str(kit_id) != pid:
-            item.olist_produto_id = str(kit_id)
+            db.query(ItemEmbaleFU).filter(
+                ItemEmbaleFU.id == item.id, func.coalesce(ItemEmbaleFU.baixa_aplicada, 0) == 0,
+                ItemEmbaleFU.olist_produto_id == item.olist_produto_id,
+            ).update({"olist_produto_id": str(kit_id)}, synchronize_session=False)
             db.commit()
 
         return JSONResponse({
@@ -2112,12 +2179,15 @@ async def balancear_kit_componentes_embale(request: Request):
     Body: {"componentes": [{"produto_id": "...", "sku": "...", "quantidade_real": N,
                             "quantidade_baixar": N, "quantidade_no_kit": N}]}
     Faz o balanço dos componentes unitários de um kit. Cada componente é
-    corrigido por balanço (tipo B) e, se houver saldo suficiente, recebe a baixa
-    do FULL (tipo S). O item pai só é marcado como baixado quando TODOS os
-    componentes concluírem a sequência completa.
+    corrigido por balanço (tipo B) e recebe a baixa do FULL (tipo S). Se QUALQUER
+    componente não cobre o FULL, só os balanços são lançados: nenhuma S sai, o item vai
+    para a espera e a baixa é feita depois em "Baixar componentes" (senão a S sairia duas
+    vezes). O item pai só é marcado como baixado quando TODOS concluírem a sequência.
     """
     db = SessionLocal()
     reservado = None
+    em_voo = None  # movimento pedido à Olist cujo resultado ainda não está gravado
+    registrar = None  # grava o log do balanço: é dele que o Desfazer tira os movimentos
     try:
         embale_id = int(request.path_params.get("embale_id"))
         item_id = int(request.path_params.get("item_id"))
@@ -2139,6 +2209,8 @@ async def balancear_kit_componentes_embale(request: Request):
             return JSONResponse({"erro": "Este item já teve a baixa aplicada"}, status_code=400)
         if item.baixa_aplicada == 2 and _estado_item(item) == "incerto":
             return JSONResponse(_resposta_incerto(item.id), status_code=409)
+        if (item.nao_enviar or 0) == 1 or (item.em_espera or 0) == 1:
+            return JSONResponse({"erro": _MSG_FORA_SEPARACAO}, status_code=409)
         if _pedido_full_pendente(db, item.id):
             return JSONResponse({"erro": _MSG_PENDENTE}, status_code=409)
 
@@ -2189,126 +2261,106 @@ async def balancear_kit_componentes_embale(request: Request):
         # Antes de cada movimento o registro diz o que vai ser pedido e o que vale se entrou ou não:
         # sem resposta da Olist o item fica preso (incerto) e o operador resolve. Nunca solta sozinho,
         # senão uma S que entrou seria repetida pela baixa do kit.
-        if not _reservar_item(db, item.id, 0, operacao={
+        if not _reservar_item(db, item.id, 0, *_NA_SEPARACAO, operacao={
                 "acao": "balanco_kit", "movimentos": [_mov(v[0], "B", v[2], v[1]) for v in validos],
                 "se_foi": {"baixa_aplicada": 0}, "se_nao_foi": {"baixa_aplicada": 0}}):
             return JSONResponse({"erro": _MSG_EM_ANDAMENTO}, status_code=409)
         reservado = item.id
-        balanceados = set()  # componentes cujo B entrou: a baixa antiga deles foi absorvida
-        incerto_mov = None
+
+        # Saldo de antes de TODOS, antes de escrever: sem ele o Desfazer proporia o número errado.
+        antes = {v[0]: _saldo_olist(v[0]) for v in validos}
+        sem_leitura = [v[1] or v[0] for v in validos if antes[v[0]] is None]
+        if sem_leitura:
+            _soltar_item(db, item.id, 0)
+            reservado = None
+            return JSONResponse({"erro": f"Não consegui ler o saldo de {', '.join(sem_leitura)} na Olist. "
+                                         "Nada foi lançado: tente de novo."}, status_code=502)
+
+        nome_item = item.sku_inbound or item.titulo_anuncio or ""
+        numero_inbound = embale.numero_inbound
+        feitos = ler_json(item.componentes_feitos, [])
+        falta_algum = any(v[2] < v[3] for v in validos)
+
+        def registrar(**extra):
+            _registrar_log_operacao(request, "balanco_kit_componentes", "item_embale", item_id,
+                                    f"Balanço dos componentes do kit {nome_item}",
+                                    {"embale_id": embale_id, "item_id": item_id, "qtd_full": qtd_full,
+                                     "todos_ok": False, **extra, "resultados": resultados})
 
         for pid, sku_c, qtd_real, qtd_baixar, por_kit in validos:
-            estoque_antes = (olist.obter_estoque(pid, usar_cache=False) or {}).get("saldo", 0) or 0
+            # Um registro por componente, atualizado conforme cada movimento entra.
+            r = {"produto_id": pid, "sku": sku_c, "status": "falha_balanco", "sucesso": False,
+                 "quantidade_real": qtd_real, "quantidade_baixar": qtd_baixar, "quantidade_no_kit": por_kit,
+                 "estoque_antes": antes[pid]}
+            resultados.append(r)
             mov_b = _mov(pid, "B", qtd_real, sku_c)
             _anotar_operacao(db, item.id, {"acao": "balanco_kit", "movimentos": [mov_b],
                                            "se_foi": {"baixa_aplicada": 0, "kit_balanceado": pid},
                                            "se_nao_foi": {"baixa_aplicada": 0}})
+            em_voo = mov_b
             ok_balanco = olist.atualizar_estoque(
                 produto_id=pid,
                 quantidade=qtd_real,
                 tipo="B",
-                observacao=f"Balanço do Inbound #{embale.numero_inbound}: componente do kit {item.sku_inbound or item.titulo_anuncio or ''}",
+                observacao=f"Balanço do Inbound #{numero_inbound}: componente do kit {nome_item}",
             )
-            if ok_balanco:
-                balanceados.add(pid)
             if not ok_balanco:
-                resultados.append({
-                    "produto_id": pid,
-                    "sku": sku_c,
-                    "status": "falha_balanco",
-                    "incerto": estoque_incerto(ok_balanco),
-                    "sucesso": False,
-                    "quantidade_real": qtd_real,
-                    "quantidade_baixar": qtd_baixar,
-                    "quantidade_no_kit": por_kit,
-                    "estoque_antes": estoque_antes,
-                    "detalhe": olist._ultimo_erro_estoque,
-                })
+                r.update(incerto=estoque_incerto(ok_balanco), detalhe=olist._ultimo_erro_estoque)
                 if estoque_incerto(ok_balanco):
-                    incerto_mov = mov_b
-                    break
+                    break  # em_voo fica: o item é preso abaixo
+                em_voo = None
                 continue
+            r.update(status="balanceado", sucesso=True, estoque_depois=qtd_real)
+            # O B absoluto absorveu a baixa antiga deste componente: a baixa-kit não deve pulá-lo mais.
+            feitos = [f for f in feitos if f["produto_id"] != pid]
+            _gravar_feitos(db, item.id, feitos)
+            em_voo = None
 
             if qtd_real < qtd_baixar:
-                falta = max(0.0, qtd_baixar - qtd_real)
-                resultados.append({
-                    "produto_id": pid,
-                    "sku": sku_c,
-                    "status": "divergencia",
-                    "sucesso": False,
-                    "quantidade_real": qtd_real,
-                    "quantidade_baixar": qtd_baixar,
-                    "quantidade_no_kit": por_kit,
-                    "estoque_antes": estoque_antes,
-                    "estoque_depois": qtd_real,
-                    "falta": falta,
-                    "detalhe": f"Componente balanceado para {qtd_real:g}, mas faltam {falta:g} un para baixar no FULL.",
-                })
-                continue
+                falta = qtd_baixar - qtd_real
+                r.update(status="divergencia", sucesso=False, falta=falta,
+                         detalhe=f"Componente balanceado para {qtd_real:g}, mas faltam {falta:g} un para baixar no FULL.")
+            if falta_algum:
+                continue  # só os balanços: a baixa sai inteira depois, em "Baixar componentes"
 
             # Olist recusa saída de quantidade 0 (HTTP 400): nada a baixar = só o balanço.
-            mov_s = _mov(pid, "S", qtd_baixar, sku_c)
             if qtd_baixar:
+                mov_s = _mov(pid, "S", qtd_baixar, sku_c)
                 _anotar_operacao(db, item.id, {
                     "acao": "balanco_kit", "movimentos": [mov_s],
-                    "se_foi": {"baixa_aplicada": 0,
-                               "kit_feito": {"produto_id": pid, "quantidade": qtd_baixar, "sku": sku_c}},
+                    "se_foi": {"baixa_aplicada": 0, "kit_feito": mov_s},
                     "se_nao_foi": {"baixa_aplicada": 0}})
-            ok_baixa = qtd_baixar == 0 or olist.atualizar_estoque(
-                produto_id=pid,
-                quantidade=qtd_baixar,
-                tipo="S",
-                observacao=f"Baixa do Inbound #{embale.numero_inbound} (FULL) — componente do kit {item.sku_inbound or item.titulo_anuncio or ''}",
-            )
-            if not ok_baixa:
-                resultados.append({
-                    "produto_id": pid,
-                    "sku": sku_c,
-                    "status": "falha_baixa",
-                    "incerto": estoque_incerto(ok_baixa),
-                    "sucesso": False,
-                    "quantidade_real": qtd_real,
-                    "quantidade_baixar": qtd_baixar,
-                    "quantidade_no_kit": por_kit,
-                    "estoque_antes": estoque_antes,
-                    "detalhe": olist._ultimo_erro_estoque,
-                })
-                if estoque_incerto(ok_baixa):
-                    incerto_mov = mov_s
-                    break
-                continue
-
-            resultados.append({
-                "produto_id": pid,
-                "sku": sku_c,
-                "status": "ok",
-                "sucesso": True,
-                "quantidade_real": qtd_real,
-                "quantidade_baixar": qtd_baixar,
-                "quantidade_no_kit": por_kit,
-                "estoque_antes": estoque_antes,
-                "estoque_depois": max(0.0, qtd_real - qtd_baixar),
-                "saldo_disponivel": max(0.0, qtd_real - qtd_baixar),
-            })
+                em_voo = mov_s
+                ok_baixa = olist.atualizar_estoque(
+                    produto_id=pid,
+                    quantidade=qtd_baixar,
+                    tipo="S",
+                    observacao=f"Baixa do Inbound #{numero_inbound} (FULL) — componente do kit {nome_item}",
+                )
+                if not ok_baixa:
+                    r.update(status="falha_baixa", sucesso=False, incerto=estoque_incerto(ok_baixa),
+                             detalhe=olist._ultimo_erro_estoque)
+                    if estoque_incerto(ok_baixa):
+                        break
+                    em_voo = None
+                    continue
+                # origem: esta S já está no log deste balanço (o Desfazer não a conta de novo na baixa do kit).
+                feitos.append({**mov_s, "origem": "balanco"})
+                _gravar_feitos(db, item.id, feitos)
+                em_voo = None
+            r.update(status="ok", estoque_depois=qtd_real - qtd_baixar, saldo_disponivel=qtd_real - qtd_baixar)
 
         todos_ok = bool(resultados) and all(r.get("status") == "ok" for r in resultados)
         tem_divergencia = any(r.get("status") == "divergencia" for r in resultados)
-        tem_falha = any(r.get("status") in {"invalido", "falha_balanco", "falha_baixa"} for r in resultados)
-        # O B absoluto absorveu a baixa pela metade desses componentes: a baixa-kit não deve pulá-los mais.
-        feitos = [f for f in ler_json(item.componentes_feitos, []) if f["produto_id"] not in balanceados]
-        item.componentes_feitos = json.dumps(feitos) if feitos else None
+        tem_falha = any(r.get("status") in {"falha_balanco", "falha_baixa"} for r in resultados)
 
-        if incerto_mov:
-            # Sem resposta da Olist: grava o que já foi certo e prende o item até o operador resolver.
-            db.add(item)
-            db.commit()
+        if em_voo:
+            # Sem resposta da Olist: o que já foi certo está gravado; prende o item até o operador resolver.
+            gravar_log, registrar = registrar, None  # uma vez só, mesmo que marcar o incerto falhe
+            gravar_log(incerto=em_voo)
             _marcar_incerto(db, item.id)
             reservado = None
-            _registrar_log_operacao(request, "balanco_kit_componentes", "item_embale", item.id,
-                                    f"Balanço do kit {item.sku_inbound or item.titulo_anuncio} sem resposta da Olist",
-                                    {"embale_id": embale.id, "item_id": item.id, "qtd_full": qtd_full,
-                                     "todos_ok": False, "incerto": incerto_mov, "resultados": resultados})
-            return JSONResponse({**_resposta_incerto(item.id, incerto_mov), "todos_ok": False,
+            return JSONResponse({**_resposta_incerto(item.id, em_voo), "todos_ok": False,
                                  "resultados": resultados, "componentes_feitos": feitos}, status_code=409)
 
         if not tem_falha:
@@ -2327,6 +2379,7 @@ async def balancear_kit_componentes_embale(request: Request):
                 item.quantidade_baixar = qtd_full
                 item.quantidade_baixada = qtd_full
                 item.baixa_aplicada = 1
+                item.componentes_feitos = None  # o log abaixo guarda todos (o desfazer lê dali)
                 item.data_baixa = datetime.utcnow()
             else:
                 item.baixa_aplicada = 0  # solta a reserva: não concluiu
@@ -2337,32 +2390,17 @@ async def balancear_kit_componentes_embale(request: Request):
                 item.data_em_espera = datetime.utcnow()
             db.add(item)
             db.commit()
-            _registrar_log_operacao(
-                request,
-                "balanco_kit_componentes",
-                "item_embale",
-                item.id,
-                f"Balanço dos componentes do kit {item.sku_inbound or item.titulo_anuncio}",
-                {
-                    "embale_id": embale.id,
-                    "item_id": item.id,
-                    "qtd_full": qtd_full,
-                    "todos_ok": todos_ok,
-                    "tem_divergencia": tem_divergencia,
-                    "resultados": resultados,
-                },
-            )
         else:
-            db.add(item)
-            db.commit()  # só os componentes feitos; a reserva é solta abaixo
-            _soltar_item(db, item.id, 0)
+            _soltar_item(db, item.id, 0)  # o que entrou já está em componentes_feitos
         reservado = None
+        registrar(todos_ok=todos_ok, tem_divergencia=tem_divergencia)
 
         mensagem = "Balanço dos componentes concluído com sucesso."
         if tem_falha:
             mensagem = "Alguns componentes falharam no balanço/baixa. O item não foi marcado como concluído."
         elif tem_divergencia:
-            mensagem = "Componentes balanceados, mas faltou estoque em pelo menos um deles. O item segue divergente."
+            mensagem = ("Componentes balanceados, mas faltou estoque em pelo menos um deles: nenhuma baixa pro FULL "
+                        "saiu. O item ficou EM ESPERA.")
 
         return JSONResponse({
             "todos_ok": todos_ok,
@@ -2377,7 +2415,10 @@ async def balancear_kit_componentes_embale(request: Request):
     except Exception as e:
         db.rollback()
         if reservado:
-            _soltar_item(db, reservado, 0)
+            if registrar:  # o que já entrou precisa estar no histórico, ou o Desfazer não o acha
+                registrar(incerto=em_voo)
+            if _prender_ou_soltar(db, reservado, em_voo):
+                return JSONResponse(_resposta_incerto(reservado, em_voo), status_code=409)
         return JSONResponse({"erro": str(e)}, status_code=500)
     finally:
         db.close()
@@ -2392,9 +2433,12 @@ async def baixar_kit_componentes_embale(request: Request):
     Atenção: as baixas na Olist não são transacionais — se um componente baixar e
     outro falhar, o que baixou já foi descontado; por isso devolvemos o resultado
     de cada um para o operador não repetir o que já desceu.
+    "so_marcar": true = o operador confirmou que nada seria lançado (todos já desceram): se faltar
+    algum componente, recusa em vez de lançar.
     """
     db = SessionLocal()
     reservado = None
+    em_voo = None  # movimento pedido à Olist cujo resultado ainda não está gravado
     try:
         embale_id = int(request.path_params.get("embale_id"))
         item_id = int(request.path_params.get("item_id"))
@@ -2413,6 +2457,8 @@ async def baixar_kit_componentes_embale(request: Request):
             return JSONResponse({"erro": "Item não encontrado neste inbound"}, status_code=404)
         if item.baixa_aplicada == 1:
             return JSONResponse({"erro": "Este item já teve a baixa aplicada"}, status_code=400)
+        if (item.nao_enviar or 0) == 1 or (item.em_espera or 0) == 1:
+            return JSONResponse({"erro": _MSG_FORA_SEPARACAO}, status_code=409)
         if _pedido_full_pendente(db, item.id):
             return JSONResponse({"erro": _MSG_PENDENTE}, status_code=409)
 
@@ -2435,7 +2481,7 @@ async def baixar_kit_componentes_embale(request: Request):
                 "erro": "Componente com produto ou quantidade inválida (só unidades inteiras). Nada foi baixado na Olist.",
                 "resultados": invalidos,
             }, status_code=400)
-        if not _reservar_item(db, item.id, 0, operacao={"acao": "baixa_kit", "movimentos": []}):
+        if not _reservar_item(db, item.id, 0, *_NA_SEPARACAO, operacao={"acao": "baixa_kit", "movimentos": []}):
             if _estado_item(item) == "incerto":
                 return JSONResponse(_resposta_incerto(item.id), status_code=409)
             return JSONResponse({"erro": _MSG_EM_ANDAMENTO}, status_code=409)
@@ -2445,7 +2491,12 @@ async def baixar_kit_componentes_embale(request: Request):
         feitos = ler_json(item.componentes_feitos, [])
         ja_feitos = {f["produto_id"] for f in feitos}
         resultados = [{"produto_id": f["produto_id"], "sku": f.get("sku") or "", "quantidade": f["quantidade"],
-                       "sucesso": True, "ja_feito": True, "detalhe": None} for f in feitos]
+                       "sucesso": True, "ja_feito": True, "detalhe": None, "origem": f.get("origem")} for f in feitos]
+        if body.get("so_marcar") and any(v[0] not in ja_feitos for v in validos):
+            _soltar_item(db, item.id, 0)
+            reservado = None
+            return JSONResponse({"status": "mudou", "erro": "Ainda falta baixar componente deste kit. Nada foi lançado: "
+                                                            "atualize a tela e confirme de novo."}, status_code=409)
         for pid, sku_c, qtd in validos:
             if pid in ja_feitos:
                 continue
@@ -2453,6 +2504,7 @@ async def baixar_kit_componentes_embale(request: Request):
             _anotar_operacao(db, item.id, {
                 "acao": "baixa_kit", "movimentos": [mov],
                 "se_foi": {"baixa_aplicada": 0, "kit_feito": mov}, "se_nao_foi": {"baixa_aplicada": 0}})
+            em_voo = mov
             ok = olist.atualizar_estoque(
                 produto_id=pid, quantidade=qtd, tipo="S",
                 observacao=f"Baixa do Inbound #{embale.numero_inbound} (FULL) — componente do kit {item.sku_inbound or ''}",
@@ -2465,10 +2517,8 @@ async def baixar_kit_componentes_embale(request: Request):
                                      "componentes_feitos": feitos}, status_code=409)
             if ok:
                 feitos.append(mov)
-                # Grava na hora: se a próxima falhar (ou o processo cair), este não desce de novo.
-                db.query(ItemEmbaleFU).filter(ItemEmbaleFU.id == item.id) \
-                    .update({"componentes_feitos": json.dumps(feitos)}, synchronize_session=False)
-                db.commit()
+                _gravar_feitos(db, item.id, feitos)
+            em_voo = None
             resultados.append({
                 "produto_id": pid, "sku": sku_c, "quantidade": qtd,
                 "sucesso": bool(ok),
@@ -2513,8 +2563,8 @@ async def baixar_kit_componentes_embale(request: Request):
         }, status_code=200 if todos_ok else 502)
     except Exception as e:
         db.rollback()
-        if reservado:
-            _soltar_item(db, reservado, 0)
+        if reservado and _prender_ou_soltar(db, reservado, em_voo):
+            return JSONResponse(_resposta_incerto(reservado, em_voo), status_code=409)
         return JSONResponse({"erro": str(e)}, status_code=500)
     finally:
         db.close()
@@ -2559,13 +2609,14 @@ def _movimentos_desfazer(item_produto_id: str | None, qtd_baixada: float, logs: 
         elif acao == "baixa_kit_componentes":
             kit = True
             for r in det.get("resultados") or []:
-                if r.get("sucesso"):
+                # origem "balanco": essa S já está no log do balanço do kit, contado abaixo.
+                if r.get("sucesso") and r.get("origem") != "balanco":
                     soma(r.get("produto_id"), r.get("sku"), -float(r.get("quantidade") or 0))
         elif acao == "balanco_kit_componentes":
             kit = True
             for r in det.get("resultados") or []:
                 st = r.get("status")
-                if st not in ("ok", "divergencia", "falha_baixa"):
+                if st not in ("ok", "balanceado", "divergencia", "falha_baixa"):
                     continue  # falha_balanco/invalido: nada foi lançado nesse componente
                 baixou = float(r.get("quantidade_baixar") or 0) if st == "ok" else 0.0
                 soma(r.get("produto_id"), r.get("sku"), float(r.get("quantidade_real") or 0) - baixou - float(r.get("estoque_antes") or 0))
@@ -2707,12 +2758,12 @@ async def desfazer_item_embale(request: Request):
             revertidos.append(m["produto_id"])
 
         if falha and falha.get("incerto"):
-            _marcar_incerto(db, item.id)
-            reservado = None
+            reservado = None  # daqui em diante nunca solta, nem se gravar o incerto falhar
             if revertidos:
                 _registrar_log_operacao(request, "desfazer_item_full_parcial", "item_embale", item.id,
                                         f"Desfazer parcial do item {item.sku_inbound or item.titulo_anuncio}",
                                         {"embale_id": embale.id, "revertidos": revertidos, "falha": falha})
+            _marcar_incerto(db, item.id)
             return JSONResponse({**_resposta_incerto(item.id, {"produto_id": falha["produto_id"],
                                                                "tipo": "E" if falha["ajuste"] > 0 else "S",
                                                                "quantidade": abs(falha["ajuste"])}),
@@ -2854,7 +2905,8 @@ async def resolver_incerto_item_embale(request: Request):
             feitos = ler_json(item.componentes_feitos, [])
             if alvo.get("kit_balanceado"):  # o B absoluto entrou: a baixa antiga do componente foi absorvida
                 feitos = [f for f in feitos if f["produto_id"] != alvo["kit_balanceado"]]
-            if alvo.get("kit_feito"):
+            # Pode já estar lá: o processo morreu depois de guardar e antes do movimento seguinte.
+            if alvo.get("kit_feito") and all(f["produto_id"] != alvo["kit_feito"]["produto_id"] for f in feitos):
                 feitos.append(alvo["kit_feito"])
             item.componentes_feitos = json.dumps(feitos) if feitos else None
         item.operacao_pendente = None
@@ -3268,8 +3320,9 @@ async def deletar_embale(request: Request):
         # Inbound ativo com baixa ou unidades seguradas pela NF: apagar deixaria a reserva
         # órfã e o Desfazer impossível. Encerrado pode (lá o desfazer já não existe).
         if embale.status != "encerrado" and any(
-                (i.baixa_aplicada or 0) != 0 or (i.quantidade_baixada or 0) > 0 for i in embale.itens):
-            return JSONResponse({"erro": "Este inbound tem itens baixados ou unidades seguradas pela NF. "
+                (i.baixa_aplicada or 0) != 0 or (i.quantidade_baixada or 0) > 0 or i.componentes_feitos
+                for i in embale.itens):
+            return JSONResponse({"erro": "Este inbound tem itens baixados (ou kit com parte baixada) ou unidades seguradas pela NF. "
                                          "Desfaça as baixas ou encerre o inbound antes de excluir."}, status_code=409)
 
         # Deletar todos os itens do inbound (cascata automática via ORM)

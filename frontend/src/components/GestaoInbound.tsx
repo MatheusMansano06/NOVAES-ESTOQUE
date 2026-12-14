@@ -307,18 +307,17 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
     const feitos = new Set((it.componentes_feitos || []).map((f) => String(f.produto_id)))
     const faltam = componentes.filter((c) => !feitos.has(String(c.produto_id)))
     const jaFeitos = componentes.filter((c) => feitos.has(String(c.produto_id)))
-    if (faltam.length === 0) {
-      setMessage('Todos os componentes deste kit já foram baixados. Atualize a tela.')
-      return false
-    }
+    const soMarcar = faltam.length === 0
     const resumo = faltam.map((c) => `• ${c.sku || c.produto_id}: ${c.quantidade} un`).join('\n')
     const jaTxt = jaFeitos.length
       ? `\n\nJá baixados antes (não repete): ${jaFeitos.map((c) => c.sku || c.produto_id).join(', ')}`
       : ''
-    if (!confirm(`Baixar os componentes do kit "${it.titulo_anuncio}" na Olist?\n\n${resumo}${jaTxt}\n\nNão há volta.`)) return false
+    if (!confirm(soMarcar
+      ? `Todos os componentes do kit "${it.titulo_anuncio}" já foram baixados na Olist: ${jaFeitos.map((c) => c.sku || c.produto_id).join(', ')}.\n\nNADA será lançado na Olist. O item só será marcado como baixado.\n\nConfirma?`
+      : `Baixar os componentes do kit "${it.titulo_anuncio}" na Olist?\n\n${resumo}${jaTxt}\n\nNão há volta.`)) return false
     try {
       setBaixandoKit(true)
-      const r = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/baixar-kit`, { componentes })
+      const r = await api.post(`/embaldes/${revisao.embale_id}/itens/${it.item_id}/baixar-kit`, { componentes, so_marcar: soMarcar })
       const d = r.data
       setKitResultado((prev) => ({ ...prev, [it.item_id]: d.resultados || [] }))
       if (d.todos_ok) {
@@ -644,7 +643,7 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
       const dados = erro.response?.data || {}
       setMessage(dados.incerto ? AVISO_INCERTO
         : 'Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
-      if (dados.incerto || dados.status === 'mudou') { fecharBalanceamentos(); await carregarRevisao(embaleId, true) }
+      if (dados.incerto || dados.status === 'mudou' || dados.status === 'baixa_falhou') { fecharBalanceamentos(); await carregarRevisao(embaleId, true) }
     } finally {
       setBalanceandoId(null)
     }
@@ -662,12 +661,17 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
       componentes.push({ produto_id: c.produto_id, sku: c.sku, quantidade_no_kit: c.quantidade_no_kit,
         quantidade_real: real, quantidade_baixar: baixar, descricao: c.descricao })
     }
+    // Faltou em qualquer componente: o servidor lança só os balanços, nenhuma baixa pro FULL.
+    const haveraDivergencia = componentes.some((c) => c.quantidade_real < c.quantidade_baixar)
     const resumo = componentes.map((c) => `• ${c.sku || c.produto_id}: Olist vira ${c.quantidade_real} un`
-      + (c.quantidade_real >= c.quantidade_baixar ? `, depois baixa ${c.quantidade_baixar} pro FULL` : ` (falta ${c.quantidade_baixar - c.quantidade_real} pro FULL: não baixa)`)).join('\n')
-    if (!window.confirm(`Balanço do kit "${item.titulo_anuncio}" na Olist:\n\n${resumo}\n\nConfirma?`)) return false
+      + (c.quantidade_real < c.quantidade_baixar ? ` (falta ${c.quantidade_baixar - c.quantidade_real} pro FULL)`
+        : haveraDivergencia ? '' : `, depois baixa ${c.quantidade_baixar} pro FULL`)).join('\n')
+    const avisoFalta = haveraDivergencia
+      ? '\n\nFalta estoque em pelo menos um componente: só o balanço será lançado. NENHUMA baixa pro FULL sai agora e o item fica em espera.'
+      : ''
+    if (!window.confirm(`Balanço do kit "${item.titulo_anuncio}" na Olist:\n\n${resumo}${avisoFalta}\n\nConfirma?`)) return false
 
     let janelaWhats: Window | null = null
-    const haveraDivergencia = componentes.some((c) => c.quantidade_real < c.quantidade_baixar)
     if (haveraDivergencia) janelaWhats = window.open('', '_blank')
 
     try {
@@ -719,7 +723,10 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
           .filter((r: any) => r.sucesso === false && r.detalhe)
           .map((r: any) => `${r.sku || r.produto_id}: ${r.detalhe}`)
           .join(' | ')
-        setMessage('Erro: ' + (dados.mensagem || 'falha no balanço do kit') + (falhas ? ` — ${falhas}` : ''))
+        setMessage('Erro: ' + mensagemErro(dados, dados.mensagem || 'falha no balanço do kit') + (falhas ? ` — ${falhas}` : ''))
+        // O que já baixou fica guardado no servidor: relê para o próximo confirm listar só o que falta.
+        fecharBalanceamentos()
+        await carregarRevisao(embaleId, true)
         return false
       }
       setMessage('Erro: ' + mensagemErro(dados, String(erro)) + (dados.detalhe ? ` — ${dados.detalhe}` : ''))
@@ -1748,7 +1755,7 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
                                                   />
                                                 </label>
                                                 {r && (r.sucesso
-                                                  ? <span style={{ color: '#2e7d32', fontWeight: 700, fontSize: '0.8rem' }}>✓ baixado</span>
+                                                  ? <span style={{ color: '#2e7d32', fontWeight: 700, fontSize: '0.8rem' }}>{r.status === 'balanceado' ? '✓ balanceado (não baixou)' : '✓ baixado'}</span>
                                                   : <span style={{ color: '#c62828', fontWeight: 700, fontSize: '0.8rem' }} title={r.detalhe || ''}>✗ falhou</span>)}
                                               </div>
                                             )
@@ -2289,7 +2296,7 @@ export function GestaoInbound({ modoSeparacao = false }: { modoSeparacao?: boole
             </div>
 
             <div style={{ background: '#f6f7f9', padding: '0.8rem', borderRadius: '6px', marginBottom: '1rem', fontSize: '0.84rem', color: '#555' }}>
-              O sistema vai balancear cada anúncio unitário com a quantidade real informada e, se houver saldo suficiente, já descontar a quantidade que vai para o FULL.
+              O sistema vai balancear cada anúncio unitário com a quantidade real informada e já descontar a quantidade que vai para o FULL. Se faltar em qualquer componente, faz só o balanço: nenhuma baixa sai e o item fica em espera.
             </div>
 
             <div style={{ display: 'flex', gap: '0.7rem' }}>

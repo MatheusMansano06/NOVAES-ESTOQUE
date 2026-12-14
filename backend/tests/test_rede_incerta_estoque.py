@@ -38,6 +38,8 @@ from tests.test_guardas_estoque_inbound import (  # noqa: E402,F401
 app_teste = Starlette(routes=[
     Route("/api/e/{embale_id}/revisao", inbound.revisar_baixa_embale, methods=["GET"]),
     Route("/api/e/{embale_id}/confirmar-baixa", inbound.confirmar_baixa_embale, methods=["POST"]),
+    Route("/api/e/{embale_id}", inbound.deletar_embale, methods=["DELETE"]),
+    Route("/api/e/{embale_id}/i/{item_id}/kit", inbound.kit_componentes_embale, methods=["GET"]),
     Route("/api/e/{embale_id}/i/{item_id}/baixa", inbound.baixa_item_individual, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/balancear", inbound.balancear_item_embale, methods=["POST"]),
     Route("/api/e/{embale_id}/i/{item_id}/baixar-kit", inbound.baixar_kit_componentes_embale, methods=["POST"]),
@@ -690,14 +692,13 @@ def test_balanco_kit_s_incerta_prende_e_operador_resolve(fake, inbound_teste, fo
 
     r = cliente.post(f"/api/e/{eid}/i/{iid}/resolver-incerto", json={"foi": foi}, headers=OPERADOR)
     assert r.status_code == 200, r.text
-    assert [c["produto_id"] for c in r.json()["componentes_feitos"]] == (["K2"] if foi else [])
+    assert [c["produto_id"] for c in r.json()["componentes_feitos"]] == (["K1", "K2"] if foi else ["K1"])
     _respostas(fake, lambda pid, tipo: True)
     r = cliente.post(f"/api/e/{eid}/i/{iid}/baixar-kit", json=KIT_BAIXA, headers=OPERADOR)
     assert r.status_code == 200, r.text
     novas = fake.escritas[len(escritas):]
-    # K1 já tinha B+S certos no balanço, mas o balanço não o marca como feito (pré-existente, fora daqui);
-    # o que importa: K2 só desce de novo se a S incerta NÃO entrou.
-    assert (("K2", 20.0, "S") in novas) is (not foi)
+    # K1 já tinha B+S certos no balanço: não desce de novo. K2 só desce se a S incerta NÃO entrou.
+    assert novas == ([] if foi else [("K2", 20.0, "S")])
 
 
 def test_balanco_kit_b_incerto_nao_apaga_feitos_antes_de_resolver(fake, inbound_teste):
@@ -874,3 +875,323 @@ def test_falta_gravada_considera_o_segurado(fake, inbound_teste):
     db = SessionLocal()
     assert db.get(ItemEmbaleFU, iid).falta == 0  # antes: 20-12 = 8, ignorando os 10 segurados
     db.close()
+
+
+# ===================== Revisão final: balanço de kit seguido de "Baixar componentes" (C1) =====================
+
+@pytest.fixture
+def olist_viva(fake):
+    """Olist com saldo por produto: aplica B/S/E de verdade, para conferir o número final.
+    recusar = {(pid, tipo): resposta da vez} (consumida uma vez; exceção é levantada)."""
+    saldos, recusar = {}, {}
+
+    def atualizar(_self, produto_id, quantidade, tipo="S", **_):
+        pid, q = str(produto_id), float(quantidade)
+        fake.escritas.append((pid, q, tipo))
+        if (pid, tipo) in recusar:
+            resposta = recusar.pop((pid, tipo))
+            if isinstance(resposta, Exception):
+                raise resposta
+            return resposta
+        saldos[pid] = q if tipo == "B" else saldos.get(pid, 0) + (q if tipo == "E" else -q)
+        return True
+
+    def estoque(_self, produto_id, usar_cache=True, **_):
+        saldo = saldos.get(str(produto_id), 0)
+        return None if saldo is None else {"saldo": saldo}
+
+    fake.atualizar_estoque, fake.obter_estoque = atualizar, estoque
+    return SimpleNamespace(saldos=saldos, recusar=recusar, escritas=fake.escritas)
+
+
+def _bal(*comps):
+    """(pid, real, baixar) -> corpo do balancear-kit."""
+    return {"componentes": [{"produto_id": p, "sku": p, "quantidade_real": r, "quantidade_baixar": b} for p, r, b in comps]}
+
+
+def _bx(*comps):
+    return {"componentes": [{"produto_id": p, "sku": p, "quantidade": q} for p, q in comps]}
+
+
+def _post(eid, iid, rota, corpo=None):
+    return cliente.post(f"/api/e/{eid}/i/{iid}/{rota}", json=corpo or {}, headers=OPERADOR)
+
+
+def _feitos(iid):
+    return [(f["produto_id"], f["quantidade"]) for f in _resumo(iid)["componentes_feitos"]]
+
+
+def test_balanco_kit_com_falta_so_lanca_os_b(olist_viva, inbound_teste):
+    """Cenário A: C2 não cobre o FULL. Só os B; depois de voltar pra separação, cada S sai uma vez."""
+    olist_viva.saldos.update(CA1=12, CA2=5)
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITA", quantidade_separada=4)])
+    r = _post(eid, iid, "balancear-kit", _bal(("CA1", 10, 4), ("CA2", 2, 4)))
+    assert r.status_code == 200 and r.json()["tem_divergencia"] is True, r.text
+    assert olist_viva.escritas == [("CA1", 10.0, "B"), ("CA2", 2.0, "B")]
+    assert [x["status"] for x in r.json()["resultados"]] == ["balanceado", "divergencia"]
+    assert _feitos(iid) == []
+
+    _gravar(iid, em_espera=0, quantidade_baixar=2)  # declarou 2 e voltou pra separação
+    r = _post(eid, iid, "baixar-kit", _bx(("CA1", 2), ("CA2", 2)))
+    assert r.status_code == 200, r.text
+    assert olist_viva.saldos == {"CA1": 8, "CA2": 0}
+    # Desfazer devolve a correção do balanço e a baixa, uma vez cada.
+    r = _post(eid, iid, "desfazer")
+    assert r.status_code == 200 and olist_viva.saldos == {"CA1": 12, "CA2": 5}, r.text
+
+
+def test_balanco_kit_parcial_guarda_a_s_que_entrou(olist_viva, inbound_teste):
+    """Cenário B: a S do C2 falha (502). A baixa seguinte não repete o C1 e o desfazer não devolve em dobro."""
+    olist_viva.saldos.update(CB1=12, CB2=30)
+    olist_viva.recusar[("CB2", "S")] = False
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITBB", quantidade_separada=4)])
+    r = _post(eid, iid, "balancear-kit", _bal(("CB1", 10, 4), ("CB2", 20, 4)))
+    assert r.status_code == 502, r.text
+    assert _feitos(iid) == [("CB1", 4)] and _item(iid).baixa_aplicada == 0
+
+    r = _post(eid, iid, "baixar-kit", _bx(("CB1", 4), ("CB2", 4)))
+    assert r.status_code == 200, r.text
+    assert olist_viva.escritas.count(("CB1", 4.0, "S")) == 1
+    assert olist_viva.saldos == {"CB1": 6, "CB2": 16}
+    r = _post(eid, iid, "desfazer")
+    assert r.status_code == 200 and olist_viva.saldos == {"CB1": 12, "CB2": 30}, r.text
+
+
+def test_balanco_kit_completo_fecha_o_item_e_desfaz_uma_vez(olist_viva, inbound_teste):
+    olist_viva.saldos.update(CT1=12, CT2=30)
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITT", quantidade_separada=4)])
+    r = _post(eid, iid, "balancear-kit", _bal(("CT1", 10, 4), ("CT2", 20, 4)))
+    assert r.status_code == 200 and r.json()["todos_ok"] is True, r.text
+    assert olist_viva.saldos == {"CT1": 6, "CT2": 16}
+    assert _item(iid).baixa_aplicada == 1 and _feitos(iid) == []
+    assert _post(eid, iid, "baixar-kit", _bx(("CT1", 4), ("CT2", 4))).status_code == 400
+    assert _post(eid, iid, "desfazer").status_code == 200
+    assert olist_viva.saldos == {"CT1": 12, "CT2": 30}
+
+
+def test_balanco_kit_refeito_troca_o_feito_antigo(olist_viva, inbound_teste):
+    """O B absoluto absorve a S antiga: o feito velho sai na hora, mesmo se a S nova falhar."""
+    olist_viva.saldos.update(CR1=6)
+    olist_viva.recusar[("CR1", "S")] = False
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITR", quantidade_separada=4, componentes_feitos=json.dumps(
+        [{"produto_id": "CR1", "quantidade": 4.0, "origem": "balanco"}]))])
+    assert _post(eid, iid, "balancear-kit", _bal(("CR1", 10, 4))).status_code == 502
+    assert _feitos(iid) == []
+    assert _post(eid, iid, "baixar-kit", _bx(("CR1", 4))).status_code == 200
+    assert olist_viva.saldos == {"CR1": 6}
+
+
+def test_desfazer_nao_conta_duas_vezes_o_feito_do_balanco():
+    bal = ("balanco_kit_componentes", {"resultados": [
+        {"produto_id": "X", "status": "ok", "quantidade_real": 10, "quantidade_baixar": 4, "estoque_antes": 12},
+        {"produto_id": "Y", "status": "balanceado", "quantidade_real": 7, "quantidade_baixar": 4, "estoque_antes": 5}]})
+    baixa = ("baixa_kit_componentes", {"resultados": [
+        {"produto_id": "X", "sucesso": True, "ja_feito": True, "quantidade": 4, "origem": "balanco"},
+        {"produto_id": "Y", "sucesso": True, "quantidade": 4}]})
+    movs = {m["produto_id"]: m["ajuste"] for m in inbound._movimentos_desfazer("K", 4, [baixa, bal])}
+    assert movs == {"X": 6, "Y": 2}
+
+
+@pytest.mark.parametrize("rota,tipo", [("balancear-kit", "B"), ("balancear-kit", "S"), ("baixar-kit", "S")])
+@pytest.mark.parametrize("marcar_quebra", [False, True])
+def test_excecao_com_movimento_em_voo_prende_o_item(olist_viva, inbound_teste, monkeypatch, rota, tipo, marcar_quebra):
+    """Exceção depois que a chamada à Olist começou: ninguém sabe se entrou. Nunca solta o item, nem se
+    gravar o "incerto" também falhar."""
+    olist_viva.saldos.update(CX1=20, CX2=20)
+    olist_viva.recusar[("CX2", tipo)] = RuntimeError("caiu no meio")
+    if marcar_quebra:
+        def quebrar(*_a, **_k):
+            raise RuntimeError("database is locked")
+        monkeypatch.setattr(inbound, "_marcar_incerto", quebrar)
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITX", quantidade_separada=4)])
+    corpo = _bal(("CX1", 20, 4), ("CX2", 20, 4)) if rota == "balancear-kit" else _bx(("CX1", 4), ("CX2", 4))
+    r = _post(eid, iid, rota, corpo)
+    assert r.status_code == 409 and r.json()["incerto"] is True, r.text
+    assert _item(iid).baixa_aplicada == 2
+    assert _feitos(iid) == [("CX1", 4)]
+    if marcar_quebra:  # sem o registro, o prazo (situacao_voo) o torna incerto; não fica preso a este processo
+        assert ("item", iid) not in comum.EM_VOO
+    else:
+        assert _resumo(iid)["estado"] == "incerto"
+        assert [(m["produto_id"], m["tipo"]) for m in _resumo(iid)["operacao_incerta"]["movimentos"]] == [("CX2", tipo)]
+    antes = list(olist_viva.escritas)
+    assert _post(eid, iid, "baixar-kit", _bx(("CX1", 4), ("CX2", 4))).status_code == 409
+    assert olist_viva.escritas == antes
+
+
+def test_s_que_entrou_mas_nao_gravou_prende_o_item(olist_viva, inbound_teste, monkeypatch):
+    """A Olist aceitou a S e o banco falhou ao guardar: soltar o item repetiria a S."""
+    olist_viva.saldos.update(CG1=20)
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITG", quantidade_separada=4)])
+
+    def quebrar(*_a, **_k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(inbound, "_gravar_feitos", quebrar)
+    r = _post(eid, iid, "baixar-kit", _bx(("CG1", 4)))
+    assert r.status_code == 409 and _resumo(iid)["estado"] == "incerto", r.text
+    monkeypatch.undo()
+
+
+def test_incerto_que_nao_grava_no_desfazer_nao_solta(olist_viva, inbound_teste, monkeypatch):
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="DSF", baixa_aplicada=1, quantidade_baixada=4)])
+    olist_viva.recusar[("DSF", "E")] = ESTOQUE_INCERTO
+
+    def quebrar(*_a, **_k):
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(inbound, "_marcar_incerto", quebrar)
+    assert _post(eid, iid, "desfazer").status_code == 500
+    assert _item(iid).baixa_aplicada == 2
+
+
+def test_resolver_componente_que_ja_estava_em_feitos_nao_duplica(olist_viva, inbound_teste):
+    """Processo morreu logo depois de guardar a S: o operador diz "entrou" e o componente não entra duas vezes."""
+    mov = {"produto_id": "CD1", "tipo": "S", "quantidade": 4.0, "sku": ""}
+    eid, (iid,) = inbound_teste([dict(
+        olist_produto_id="KITD", baixa_aplicada=2, componentes_feitos=json.dumps([mov]),
+        operacao_pendente=_op(30, movimentos=[mov], se_foi={"baixa_aplicada": 0, "kit_feito": mov},
+                              se_nao_foi={"baixa_aplicada": 0}))])
+    assert _post(eid, iid, "resolver-incerto", {"foi": True}).status_code == 200
+    assert _feitos(iid) == [("CD1", 4)]
+
+
+def test_kit_todo_feito_so_marca_sem_lancar(olist_viva, inbound_teste):
+    """I5: o último componente ficou incerto e "Componente baixou": fechar o kit não lança nada."""
+    feitos = [{"produto_id": p, "quantidade": 4.0, "sku": p} for p in ("CF1", "CF2")]
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITF", quantidade_separada=4,
+                                      componentes_feitos=json.dumps(feitos))])
+    corpo = {**_bx(("CF1", 4), ("CF2", 4)), "so_marcar": True}
+    r = _post(eid, iid, "baixar-kit", corpo)
+    assert r.status_code == 200 and r.json()["todos_ok"] is True, r.text
+    assert olist_viva.escritas == [] and _item(iid).baixa_aplicada == 1
+
+
+def test_kit_so_marcar_recusa_se_falta_componente(olist_viva, inbound_teste):
+    """A tela confirmou "nada será lançado", mas outro aparelho desfez: não lança pelas costas do operador."""
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITH", quantidade_separada=4)])
+    r = _post(eid, iid, "baixar-kit", {**_bx(("CH1", 4)), "so_marcar": True})
+    assert r.status_code == 409 and r.json()["status"] == "mudou", r.text
+    assert olist_viva.escritas == [] and _item(iid).baixa_aplicada == 0
+
+
+# ===================== I1: produto do vínculo conferido na própria reserva =====================
+
+@pytest.mark.parametrize("rota,corpo", [("baixa", {}), ("balancear", {"quantidade_real": 30})])
+def test_vinculo_trocado_antes_da_reserva_recusa(olist_viva, inbound_teste, monkeypatch, rota, corpo):
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="P-VELHO")])
+    original = inbound._reservar_item
+
+    def trocar_e_reservar(*a, **kw):
+        _gravar(iid, olist_produto_id="P-NOVO")  # outro aparelho trocou o vínculo entre a leitura e a reserva
+        return original(*a, **kw)
+    monkeypatch.setattr(inbound, "_reservar_item", trocar_e_reservar)
+    r = _post(eid, iid, rota, corpo)
+    assert r.status_code == 409 and r.json()["status"] == "mudou", r.text
+    assert olist_viva.escritas == [] and _item(iid).baixa_aplicada == 0
+
+
+def test_baixa_de_item_sem_vinculo_recusa(olist_viva, inbound_teste, monkeypatch):
+    """Antes baixava no 1º resultado da busca, produto que o operador nunca viu."""
+    monkeypatch.setattr(OlistIntegration, "buscar_produtos", lambda s, *a, **kw: [{"id": "ACHADO", "sku": "SKU-T", "nome": "x"}])
+    eid, (iid,) = inbound_teste([dict(olist_produto_id=None)])
+    r = _post(eid, iid, "baixa")
+    assert r.status_code == 400 and "Vincule" in r.json()["erro"], r.text
+    r = cliente.post(f"/api/e/{eid}/confirmar-baixa", json={}, headers=OPERADOR)
+    assert r.json()["erros_count"] == 1
+    assert olist_viva.escritas == [] and _item(iid).baixa_aplicada == 0
+
+
+# ===================== I2 / I3: kit fora da separação e kit pela metade =====================
+
+@pytest.mark.parametrize("campo", ["nao_enviar", "em_espera"])
+@pytest.mark.parametrize("rota,corpo", [("baixar-kit", _bx(("CE1", 4))), ("balancear-kit", _bal(("CE1", 10, 4)))])
+@pytest.mark.parametrize("na_reserva", [False, True])
+def test_kit_fora_da_separacao_recusa(olist_viva, inbound_teste, monkeypatch, campo, rota, corpo, na_reserva):
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITE", **({} if na_reserva else {campo: 1}))])
+    if na_reserva:  # marcado em outro aparelho depois da checagem
+        original = inbound._reservar_item
+
+        def marcar_e_reservar(*a, **kw):
+            _gravar(iid, **{campo: 1})
+            return original(*a, **kw)
+        monkeypatch.setattr(inbound, "_reservar_item", marcar_e_reservar)
+    r = _post(eid, iid, rota, corpo)
+    assert r.status_code == 409 and (na_reserva or "fora da separação" in r.json()["erro"]), r.text
+    assert olist_viva.escritas == [] and _item(iid).baixa_aplicada == 0
+
+
+def test_kit_pela_metade_segura_exclusao_reenvio_e_vinculo(olist_viva, inbound_teste, monkeypatch):
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITM", componentes_feitos=json.dumps(
+        [{"produto_id": "CM1", "quantidade": 4.0}]))])
+    db = SessionLocal()
+    assert inbound._tem_progresso(db.get(EmbaleFU, eid)) is True  # reenvio do PDF não apaga
+    db.close()
+    assert cliente.delete(f"/api/e/{eid}", headers=OPERADOR).status_code == 409
+    r = _post(eid, iid, "vincular", {"olist_produto_id": "OUTRO", "olist_nome": "n"})
+    assert r.status_code == 409 and "componentes" in r.json()["erro"], r.text
+    assert _item(iid).olist_produto_id == "KITM"
+
+
+def test_vincular_disputando_com_kit_pela_metade_recusa(olist_viva, inbound_teste, monkeypatch):
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KITN")])
+    original = inbound._reservar_item
+
+    def baixar_um_e_reservar(*a, **kw):
+        _gravar(iid, componentes_feitos=json.dumps([{"produto_id": "CN1", "quantidade": 4.0}]))
+        return original(*a, **kw)
+    monkeypatch.setattr(inbound, "_reservar_item", baixar_um_e_reservar)
+    assert _post(eid, iid, "vincular", {"olist_produto_id": "OUTRO", "olist_nome": "n"}).status_code == 409
+    assert _item(iid).olist_produto_id == "KITN"
+
+
+# ===================== I4: balanço entrou e a baixa não =====================
+
+def _estoque_antes(iid):
+    return _resumo(iid)["estoque_atual"]
+
+
+def test_balanco_com_s_recusada_avisa_e_guarda_o_real(olist_viva, inbound_teste):
+    olist_viva.saldos["BF-1"] = 50
+    olist_viva.recusar[("BF-1", "S")] = False
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="BF-1", quantidade_separada=4)])
+    r = _post(eid, iid, "balancear", {"quantidade_real": 5, "quantidade_full": 4})
+    assert r.status_code == 502 and r.json()["status"] == "baixa_falhou" and "NÃO" in r.json()["erro"], r.text
+    assert (_item(iid).baixa_aplicada, _estoque_antes(iid)) == (0, 5)
+    assert _post(eid, iid, "baixa").status_code == 200  # antes: "falta", com o saldo gravado em 1
+    assert olist_viva.saldos["BF-1"] == 1
+    r = _post(eid, iid, "desfazer")
+    assert r.status_code == 200 and olist_viva.saldos["BF-1"] == 50, r.text
+
+
+@pytest.mark.parametrize("foi,saldo", [(False, 5), (True, 1)])
+def test_balanco_com_s_incerta_guarda_o_real(olist_viva, inbound_teste, foi, saldo):
+    olist_viva.recusar[("BI-1", "S")] = ESTOQUE_INCERTO
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="BI-1", quantidade_separada=4)])
+    r = _post(eid, iid, "balancear", {"quantidade_real": 5, "quantidade_full": 4})
+    assert r.status_code == 409 and r.json()["incerto"] is True, r.text
+    assert _estoque_antes(iid) == 5
+    assert _post(eid, iid, "resolver-incerto", {"foi": foi}).status_code == 200
+    assert _estoque_antes(iid) == saldo
+
+
+# ===================== Menores: leitura falha e GET /kit =====================
+
+@pytest.mark.parametrize("rota,corpo", [("balancear", {"quantidade_real": 5}),
+                                        ("balancear-kit", _bal(("CL1", 10, 4), ("CL2", 10, 4)))])
+def test_balanco_sem_ler_o_saldo_antes_recusa_502(olist_viva, inbound_teste, rota, corpo):
+    """Sem o saldo de antes o log ficaria 0 e o Desfazer proporia o número errado."""
+    olist_viva.saldos.update({"PL": None, "CL1": 12, "CL2": None})
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="PL", quantidade_separada=4)])
+    r = _post(eid, iid, rota, corpo)
+    assert r.status_code == 502 and "erro" in r.json(), r.text
+    assert olist_viva.escritas == [] and _item(iid).baixa_aplicada == 0
+
+
+@pytest.mark.parametrize("estado,vinculo", [(0, "KIT-ATIVO"), (1, "KIT-VELHO"), (2, "KIT-VELHO")])
+def test_get_kit_so_corrige_vinculo_de_item_pendente(olist_viva, inbound_teste, monkeypatch, estado, vinculo):
+    monkeypatch.setattr(OlistIntegration, "obter_detalhes_completo", lambda s, pid, **kw: {"tipo": "S", "sku": "KX"})
+    monkeypatch.setattr(OlistIntegration, "buscar_kit_por_codigo", lambda s, *a, **kw: (
+        {"tipo": "K", "sku": "KX", "descricao": "kit", "kit": [{"produto": {"id": "C1"}, "quantidade": 1}]}, "KIT-ATIVO"))
+    eid, (iid,) = inbound_teste([dict(olist_produto_id="KIT-VELHO", baixa_aplicada=estado)])
+    r = cliente.get(f"/api/e/{eid}/i/{iid}/kit", headers=OPERADOR)
+    assert r.status_code == 200 and r.json()["eh_kit"] is True, r.text
+    assert _item(iid).olist_produto_id == vinculo

@@ -237,16 +237,19 @@ def test_job_nao_encerra_inbound_com_reserva_parcial_pendente(monkeypatch):
     """Sessão falsa: o job só enxerga estes três inbounds (não encerra nada do banco de verdade)."""
     def inb(*itens):
         return SimpleNamespace(id=len(itens), numero_inbound="T", status="processando", data_encerramento=None,
-                               itens=[SimpleNamespace(id=n, **c) for n, c in enumerate(itens)])
+                               itens=[SimpleNamespace(id=n, **{"componentes_feitos": None, **c})
+                                      for n, c in enumerate(itens)])
 
     segurado = inb(dict(baixa_aplicada=0, quantidade_baixada=4))           # NF segurou 4, baixa não saiu
     em_voo = inb(dict(baixa_aplicada=2, quantidade_baixada=None))           # escrita em voo/incerta
+    kit_pela_metade = inb(dict(baixa_aplicada=0, quantidade_baixada=None,
+                               componentes_feitos='[{"produto_id": "C1", "quantidade": 4}]'))
     limpo = inb(dict(baixa_aplicada=1, quantidade_baixada=10), dict(baixa_aplicada=0, quantidade_baixada=None))
-    sessao = _DbFalso([segurado, em_voo, limpo])
+    sessao = _DbFalso([segurado, em_voo, kit_pela_metade, limpo])
     sessao.rollback = sessao.close = lambda: None
     monkeypatch.setattr(jobs, "SessionLocal", lambda: sessao)
     jobs.encerrar_inbounds_vencidos()
-    assert [x.status for x in (segurado, em_voo, limpo)] == ["processando", "processando", "encerrado"]
+    assert [x.status for x in (segurado, em_voo, kit_pela_metade, limpo)] == ["processando"] * 3 + ["encerrado"]
 
 
 # ---------------------------------------------------------------- correção 1 da Task 5
