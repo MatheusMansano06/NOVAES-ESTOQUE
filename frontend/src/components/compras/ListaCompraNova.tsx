@@ -177,6 +177,19 @@ export function ListaCompraNova({ onVoltar }: { onVoltar: () => void }) {
     carregar(false)
   }, [carregar])
 
+  // Observação dos cartões, à parte: a leitura no ML demora e não pode segurar a lista.
+  const [aCaminho, setACaminho] = useState<Record<string, number>>({})
+  useEffect(() => {
+    let vivo = true
+    fetch(`${API_ORIGIN}/api/lista-compra/a-caminho`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((c) => vivo && c?.disponivel && setACaminho(c.skus ?? {}))
+      .catch(() => {})
+    return () => {
+      vivo = false
+    }
+  }, [])
+
   // Curva A→B→C e, dentro dela, maior faturamento primeiro — não depende da ordem em que o WMS manda.
   const linhas = useMemo(
     () =>
@@ -422,7 +435,7 @@ export function ListaCompraNova({ onVoltar }: { onVoltar: () => void }) {
           {!comprasDisponivel && (
             <p className="nvs-lc-aviso">
               <Icone.link tamanho={18} />
-              <span>As compras anteriores (notas fiscais daqui) ainda não chegam ao sistema do Júlio: a última compra fica em espera nos cartões.</span>
+              <span>Não consegui ler as notas fiscais da Entrada de Produtos: a última compra fica em espera nos cartões.</span>
             </p>
           )}
           {incompletos > 0 && (
@@ -521,7 +534,14 @@ export function ListaCompraNova({ onVoltar }: { onVoltar: () => void }) {
                     </header>
                     <div className="nvs-lc-grupo__lista">
                       {itens.map((l, j) => (
-                        <CardProduto key={l.sku} linha={l} ordem={j} comprasDisponivel={comprasDisponivel} multiplicador={multiplicador} />
+                        <CardProduto
+                          key={l.sku}
+                          linha={l}
+                          ordem={j}
+                          comprasDisponivel={comprasDisponivel}
+                          multiplicador={multiplicador}
+                          aCaminho={aCaminho[l.sku.trim().toUpperCase()] ?? 0}
+                        />
                       ))}
                     </div>
                   </section>
@@ -540,11 +560,13 @@ function CardProduto({
   ordem,
   comprasDisponivel,
   multiplicador,
+  aCaminho,
 }: {
   linha: Linha
   ordem: number
   comprasDisponivel: boolean
   multiplicador: number | null
+  aCaminho: number
 }) {
   const [semFoto, setSemFoto] = useState(false)
   const idTitulo = useId()
@@ -656,6 +678,11 @@ function CardProduto({
                 {multiplicador != null && <span className="nvs-lc-medidor__nota"> (vendas × {qtd(multiplicador)})</span>}
               </span>
             </div>
+          )}
+          {aCaminho > 0 && (
+            <p className="nvs-lc-caminho">
+              Obs.: <strong>{qtd(aCaminho)} un.</strong> a caminho do Full ML, fora desta conta
+            </p>
           )}
         </div>
 

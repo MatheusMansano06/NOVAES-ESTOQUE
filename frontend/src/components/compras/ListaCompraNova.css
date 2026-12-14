@@ -1042,6 +1042,14 @@
   color: var(--lc-tinta-3);
 }
 
+/* Observação: não entra na conta do "Comprar". */
+.nvs-lc-caminho {
+  margin: 8px 0 0;
+  color: var(--lc-tinta-3);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
 /* Última compra: um recibo branco dentro do canhoto. */
 .nvs-lc-ticket {
   padding: 12px 14px;

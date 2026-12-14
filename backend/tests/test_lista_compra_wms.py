@@ -149,3 +149,71 @@ def test_espera_apos_falha_devolve_a_copia_velha(wms):
     assert r.json()["desatualizada"] is True and r.json()["linhas"] == LISTA["linhas"]
     assert len(chamadas) == 2
     assert isinstance(chamadas[0]["timeout"], httpx.Timeout)
+
+
+# ---- última compra lida das notas daqui (WMS sem a chave dos agentes) ----
+COMPRA = {"fornecedor": "Forn X", "quantidade": 50.0, "custo_unitario": 2.5}
+SEM_NOTAS = {"compras_disponivel": False, "linhas": [
+    {"sku": "A1", "necessidade": 100, "estoque": {"total": 30.0}, "em_conferencia": 0.0, "comprar": 70, "compras": []},
+    {"sku": "B2", "necessidade": 10, "estoque": {"total": 4.0}, "em_conferencia": 0.0, "comprar": 6, "compras": []},
+]}
+
+
+def _notas(monkeypatch, skus):
+    monkeypatch.setattr(compras.agentes, "compras_por_sku", lambda db: {"skus": skus})
+
+
+def test_ultima_compra_vem_das_notas_e_conferencia_desconta(wms, monkeypatch):
+    estado, _ = wms
+    estado["resposta"] = _Resp(200, SEM_NOTAS)
+    _notas(monkeypatch, {"A1": {"compras": [COMPRA], "em_conferencia": 20.0}})
+    d = TestClient(app).get(ROTA).json()
+    assert d["compras_disponivel"] is True
+    a1, b2 = d["linhas"]
+    assert (a1["compras"], a1["em_conferencia"], a1["comprar"]) == ([COMPRA], 20.0, 50)
+    assert b2 == SEM_NOTAS["linhas"][1]
+
+
+def test_wms_com_as_notas_passa_intacto(wms, monkeypatch):
+    estado, _ = wms
+    pronta = {**SEM_NOTAS, "compras_disponivel": True}
+    estado["resposta"] = _Resp(200, pronta)
+    _notas(monkeypatch, {"A1": {"compras": [COMPRA], "em_conferencia": 20.0}})
+    assert TestClient(app).get(ROTA).json() == {**pronta, "desatualizada": False}
+
+
+# ---- a caminho do Full ML: observação ----
+@pytest.fixture
+def caminho(monkeypatch):
+    monkeypatch.setitem(compras._caminho_cache, "skus", None)
+    monkeypatch.setitem(compras._caminho_cache, "em", None)
+
+
+def test_a_caminho_usa_copia(caminho, monkeypatch):
+    vezes = []
+    monkeypatch.setattr(compras, "a_caminho_por_sku", lambda ml, db: vezes.append(1) or {"A1": 40})
+    c = TestClient(app)
+    assert c.get(ROTA + "/a-caminho").json() == {"disponivel": True, "skus": {"A1": 40}}
+    c.get(ROTA + "/a-caminho")
+    assert len(vezes) == 1
+
+
+def test_a_caminho_sem_ml_avisa_indisponivel(caminho, monkeypatch):
+    def quebra(ml, db):
+        raise RuntimeError("ML fora")
+    monkeypatch.setattr(compras, "a_caminho_por_sku", quebra)
+    r = TestClient(app).get(ROTA + "/a-caminho")
+    assert (r.status_code, r.json()) == (200, {"disponivel": False, "skus": {}})
+
+
+def test_a_caminho_nao_conta_duas_vezes_o_mesmo_estoque(monkeypatch):
+    from types import SimpleNamespace as N
+    from app.utils import radar_full
+    itens = [N(item_id="1", sku="a1"), N(item_id="2", sku="A1"), N(item_id="3", sku="B2")]
+    class Db:
+        def query(self, *_): return self
+        def filter(self, *_): return self
+        def all(self): return itens
+    monkeypatch.setattr(radar_full, "_estoque_ao_vivo", lambda *_: (
+        {"1": ["X"], "2": ["X", "Y"], "3": ["Z"]}, {"X": (5, 10), "Y": (0, 3), "Z": (9, 0)}))
+    assert radar_full.a_caminho_por_sku(N(get_access_token=lambda: "t"), Db()) == {"A1": 13}

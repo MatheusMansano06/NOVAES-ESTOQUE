@@ -1065,6 +1065,13 @@
   "lista_compra"
  ],
  [
+  "/api/lista-compra/a-caminho",
+  [
+   "GET"
+  ],
+  "lista_compra_a_caminho"
+ ],
+ [
   "/api/central/devolucoes",
   [
    "GET"
@@ -1110,6 +1117,13 @@
   "/api/central/conferencia/{id:int}/lancar-estoque",
   [
    "POST"
+  ],
+  "handler"
+ ],
+ [
+  "/api/central/conferencia/{id:int}/lancar-estoque",
+  [
+   "GET"
   ],
   "handler"
  ],

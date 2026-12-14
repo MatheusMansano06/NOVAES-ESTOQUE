@@ -3,6 +3,7 @@ from starlette.responses import JSONResponse
 from starlette.requests import Request
 from database import SessionLocal
 import asyncio
+import logging
 import os
 import threading
 import time
@@ -10,6 +11,9 @@ from datetime import datetime
 
 import httpx
 
+from app import agentes
+from app.integracoes.mercado_livre import ml
+from app.utils.radar_full import a_caminho_por_sku
 from app.models import (
     ApelidoFornecedor,
     PrecoVendaProduto,
@@ -55,6 +59,57 @@ def _buscar_lista_wms(fresh: bool) -> tuple[dict | None, str | None]:
     return dados, None
 
 
+def _completar_compras(dados: dict) -> dict:
+    """Sem a chave dos agentes o WMS não lê as notas: a última compra e a conferência vêm daqui
+    (Entrada de Produtos), com a mesma conta de lá: necessidade - estoque - em conferência."""
+    if dados.get("compras_disponivel") is not False:
+        return dados
+    db = SessionLocal()
+    try:
+        skus = agentes.compras_por_sku(db)["skus"]
+    except Exception:  # a lista do WMS continua valendo sem as notas
+        logging.getLogger(__name__).exception("[LISTA_COMPRA] notas fiscais indisponíveis")
+        return dados
+    finally:
+        db.close()
+    linhas = []
+    for linha in dados["linhas"]:
+        c = skus.get(str(linha.get("sku") or "").strip().upper())
+        if c:
+            linha = {**linha, "compras": c["compras"], "em_conferencia": c["em_conferencia"]}
+            necessidade, total = linha.get("necessidade"), (linha.get("estoque") or {}).get("total")
+            if necessidade is not None and total is not None:
+                linha["comprar"] = max(0, round(necessidade - total - c["em_conferencia"]))
+        linhas.append(linha)
+    return {**dados, "linhas": linhas, "compras_disponivel": True}
+
+
+# O que está a caminho do Full ML: só observação na tela, nunca entra na conta do "Comprar".
+_CAMINHO_TTL_SEGUNDOS = 1800
+_CAMINHO_ESPERA_FALHA = 60
+_caminho_lock = threading.Lock()
+_caminho_cache: dict = {"skus": None, "em": None}
+
+
+async def lista_compra_a_caminho(request: Request):
+    """GET /api/lista-compra/a-caminho: {disponivel, skus: {SKU: unidades}}. Lido ao vivo do ML, cópia de 30 min."""
+    with _caminho_lock:
+        cache = _caminho_cache
+        validade = _CAMINHO_TTL_SEGUNDOS if cache["skus"] is not None else _CAMINHO_ESPERA_FALHA
+        if cache["em"] is None or time.monotonic() - cache["em"] >= validade:
+            db = SessionLocal()
+            try:
+                cache["skus"] = a_caminho_por_sku(ml, db)
+            except Exception:
+                logging.getLogger(__name__).exception("[LISTA_COMPRA] leitura do Full ML falhou")
+                cache["skus"] = None
+            finally:
+                db.close()
+            cache["em"] = time.monotonic()
+        skus = cache["skus"]
+    return JSONResponse({"disponivel": skus is not None, "skus": skus or {}}, headers={"Cache-Control": "no-store"})
+
+
 async def lista_compra(request: Request):
     """GET /api/lista-compra[?fresh=1] — só leitura. Cópia de 10 min; fresh pula a cópia (se tiver 15 s ou mais).
     WMS fora: devolve a última lista boa com desatualizada=true, ou 503 se não houver; após uma falha
@@ -75,6 +130,7 @@ async def lista_compra(request: Request):
         else:
             dados, erro = _buscar_lista_wms(fresh)
             if dados is not None:
+                dados = _completar_compras(dados)
                 cache.update(dados=dados, em=time.monotonic(), falha_em=None, erro=None)
                 return JSONResponse({**dados, "desatualizada": False}, headers={"Cache-Control": "no-store"})
             cache.update(falha_em=time.monotonic(), erro=erro)
@@ -345,4 +401,5 @@ rotas = [
     Route("/api/comparativo-skus", comparativo_skus, methods=["GET"]),
     Route("/api/tiktok/calculos/{calculo_id:int}", tiktok_calculo_excluir, methods=["DELETE", "PATCH"]),
     Route("/api/lista-compra", lista_compra, methods=["GET"]),
+    Route("/api/lista-compra/a-caminho", lista_compra_a_caminho, methods=["GET"]),
 ]
