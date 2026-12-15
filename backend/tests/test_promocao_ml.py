@@ -1,3 +1,4 @@
+import threading
 from datetime import datetime, timedelta
 
 import pytest
@@ -107,3 +108,82 @@ def test_verificar_todos_so_ativos(monkeypatch, db):
 def test_verificar_todos_sem_token(monkeypatch):
     monkeypatch.setattr(promocao_ml.ml, "get_access_token", lambda: None)
     assert promocao_ml.verificar_todos()["erros"] == ["mercado_livre: sem autorização"]
+
+
+# ---- rotas ----
+from starlette.testclient import TestClient  # noqa: E402
+
+import app.main  # noqa: E402
+from app.models import CustoProduto  # noqa: E402
+
+
+@pytest.fixture
+def rota(db):
+    yield TestClient(app.main.app)
+    db.query(CustoProduto).filter(CustoProduto.produto_chave.like("SKUPROMO%")).delete(synchronize_session=False)
+    db.commit()
+
+
+def _anuncio(db, item_id, status="active", sku=None, desde=T0, tem=False, preco=100.0, original=None):
+    db.add(MercadoLivreItemCache(item_id=item_id, status=status, titulo=f"T {item_id}", sku=sku,
+                                 preco=preco, preco_original=original))
+    db.add(MLPromocaoStatus(item_id=item_id, tem_promocao=tem, sem_promocao_desde=None if tem else desde,
+                            verificado_em=T1, promocoes_json='[{"id":"P1","status":"candidate","type":"DEAL","name":"X"}]'))
+    db.commit()
+
+
+def _itens(rota):
+    r = rota.get("/api/ml/sem-promocao")
+    assert r.status_code == 200
+    return r.json(), [i for i in r.json()["itens"] if i["item_id"].startswith("MLBPROMO")]
+
+
+def test_lista_so_sem_promocao_e_ativos(db, rota):
+    _anuncio(db, "MLBPROMO1")
+    _anuncio(db, "MLBPROMO2", status="paused")
+    _anuncio(db, "MLBPROMO3", tem=True)
+    corpo, itens = _itens(rota)
+    assert [i["item_id"] for i in itens] == ["MLBPROMO1"]
+    assert corpo["verificado_em"] is not None
+    assert itens[0]["candidatas"][0]["id"] == "P1"
+
+
+def test_custo_ausente_vem_none(db, rota):
+    _anuncio(db, "MLBPROMO1", sku="SKUPROMO1", original=150.0)
+    _anuncio(db, "MLBPROMO2", sku="SKUPROMO2")
+    db.add(CustoProduto(produto_chave="SKUPROMO2", custo=12.5))
+    db.commit()
+    _, itens = _itens(rota)
+    por_id = {i["item_id"]: i for i in itens}
+    assert por_id["MLBPROMO1"]["custo"] is None and por_id["MLBPROMO1"]["preco_cheio"] == 150.0
+    assert por_id["MLBPROMO2"]["custo"] == 12.5 and por_id["MLBPROMO2"]["preco_cheio"] == 100.0
+
+
+def test_ordem_mais_antigo_primeiro(db, rota):
+    _anuncio(db, "MLBPROMO1", desde=T2)
+    _anuncio(db, "MLBPROMO2", desde=T0)
+    _, itens = _itens(rota)
+    assert [i["item_id"] for i in itens] == ["MLBPROMO2", "MLBPROMO1"]
+
+
+def test_nunca_verificado_nao_aparece(db, rota):
+    _anuncio(db, "MLBPROMO1")
+    db.get(MLPromocaoStatus, "MLBPROMO1").verificado_em = None
+    db.commit()
+    assert _itens(rota)[1] == []
+
+
+def test_verificar_responde_na_hora(rota, monkeypatch):
+    chamado = threading.Event()
+    monkeypatch.setattr(promocao_ml, "verificar_todos", chamado.set)
+    assert rota.post("/api/ml/sem-promocao/verificar").json() == {"ok": True}
+    assert chamado.wait(2)
+
+
+def test_inscrever_reverifica_item(rota, monkeypatch):
+    from app.rotas import mercado_livre as rml
+    visto = []
+    monkeypatch.setattr(rml.ml, "inscrever_em_promocao", lambda *a: {"ok": True})
+    monkeypatch.setattr(promocao_ml, "verificar_item", visto.append)
+    r = rota.post("/api/ml/promocoes/itens/MLBPROMO1/inscrever", json={"promotion_id": "P1", "promotion_type": "DEAL"})
+    assert r.status_code == 200 and visto == ["MLBPROMO1"]

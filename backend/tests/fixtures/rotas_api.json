@@ -434,6 +434,20 @@
   "ml_promocoes"
  ],
  [
+  "/api/ml/sem-promocao",
+  [
+   "GET"
+  ],
+  "ml_sem_promocao"
+ ],
+ [
+  "/api/ml/sem-promocao/verificar",
+  [
+   "POST"
+  ],
+  "ml_sem_promocao_verificar"
+ ],
+ [
   "/api/ml/promocoes/itens/{item_id:str}/inscrever",
   [
    "POST"
