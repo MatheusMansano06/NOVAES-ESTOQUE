@@ -1763,6 +1763,11 @@ function App() {
     return <ListaCompraNova onVoltar={voltarAoHub} />
   }
 
+  // Sem Promoção ML: tela cheia, mesma casca da Lista de Compra.
+  if (pagina === 'sem-promocao-ml') {
+    return <SemPromocaoML onVoltar={voltarAoHub} onTotal={setTotalSemPromo} />
+  }
+
   // O painel da Shopee é outro: gira em torno da saúde da conta, não do
   // estoque como o do Mercado Livre.
   if (pagina === 'inicial' && platform === 'shopee') {
@@ -3090,15 +3095,6 @@ function App() {
       'Calculadora TikTok Shop',
       'Rentabilidade por produto: taxas sobre o valor total da venda, preço mínimo e preço ideal.',
       <CalculadoraTikTok />
-    )
-  }
-
-  // ===== SEM PROMOÇÃO ML =====
-  if (pagina === 'sem-promocao-ml') {
-    return renderComShell(
-      'Sem Promoção ML',
-      'Anúncios ativos fora de qualquer campanha — escolha a melhor e aplique.',
-      <SemPromocaoML onTotal={setTotalSemPromo} />
     )
   }
 

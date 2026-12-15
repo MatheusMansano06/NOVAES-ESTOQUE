@@ -1,5 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
 import { PROMO_TIPOS_COM_PRECO } from './AnunciosMercadoLivre'
+import { Icone } from '../ui/icones'
+// Mesma casca da Lista de Compra (papel, barra, herói, estados); aqui só o que é desta tela.
+import './compras/ListaCompraNova.css'
+import './SemPromocaoML.css'
 
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
 
@@ -39,6 +44,8 @@ interface Resposta {
   itens: ItemSemPromo[]
 }
 
+type Filtro = 'com' | 'sem' | 'todos'
+
 const brl = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 
 // Datas do backend vêm em UTC sem sufixo.
@@ -58,6 +65,17 @@ const haQuanto = (iso?: string | null): string => {
   if (h < 24) return `${h} h`
   const d = Math.floor(h / 24)
   return `${d} ${d === 1 ? 'dia' : 'dias'}`
+}
+
+// "há 5 min" / "agora" (sem "há agora").
+const ha = (iso?: string | null): string => {
+  const q = haQuanto(iso)
+  return q === 'agora' ? 'agora' : `há ${q}`
+}
+
+const ate = (iso?: string | null): string | null => {
+  const t = parseUtc(iso)
+  return t == null ? null : new Date(t).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
 }
 
 const lerImposto = (): number => {
@@ -97,11 +115,27 @@ const parsePreco = (s: string): number => Number(String(s).replace(',', '.'))
 
 const bonusDe = (c: Candidata) => ((c.original_price ?? 0) * (c.meli_percentage ?? 0)) / 100
 
-function LinhaCampanha({ item, c, imposto, preco, onPreco, onAplicar, aplicando }: {
+const TIPOS: Record<string, string> = {
+  DEAL: 'Campanha',
+  MARKETPLACE_CAMPAIGN: 'Campanha do ML',
+  SELLER_CAMPAIGN: 'Campanha própria',
+  SMART: 'Co-participação',
+  PRICE_MATCHING: 'Preço competitivo',
+  PRICE_MATCHING_MELI_ALL: 'Preço competitivo',
+  LIGHTNING: 'Relâmpago',
+  DOD: 'Oferta do dia',
+  SELLER_COUPON_CAMPAIGN: 'Cupom',
+  UNHEALTHY_STOCK: 'Estoque parado',
+  VOLUME: 'Desconto por volume',
+  PRE_NEGOTIATED: 'Pré-negociada',
+}
+
+function LinhaCampanha({ item, c, imposto, preco, melhor, onPreco, onAplicar, aplicando }: {
   item: ItemSemPromo
   c: Candidata
   imposto: number
   preco: number | null
+  melhor: boolean
   onPreco?: (v: string) => void
   onAplicar: () => void
   aplicando: boolean
@@ -110,43 +144,71 @@ function LinhaCampanha({ item, c, imposto, preco, onPreco, onAplicar, aplicando 
   const cupom = ehCupom(c)
   const m = preco != null ? margem(preco, item, bonusDe(c), imposto) : null
   const desc = preco != null && item.preco_cheio > 0 ? (1 - preco / item.preco_cheio) * 100 : 0
+  const fim = ate(c.finish_date)
+  const nome = c.name ?? TIPOS[c.type] ?? c.type
   return (
-    <tr style={{ borderTop: '1px solid #f0f2f5' }}>
-      <td style={{ padding: '.4rem .5rem', fontWeight: 600, color: '#1d2939' }}>{c.name ?? c.type}</td>
-      <td style={{ padding: '.4rem .5rem' }}>
+    <li className={`nvs-sp-camp${melhor ? ' nvs-sp-camp--melhor' : ''}`}>
+      <div className="nvs-sp-camp__nome">
+        <strong>{nome}</strong>
+        <span>
+          {TIPOS[c.type] ?? c.type}
+          {fim && <> · até {fim}</>}
+          {pos(c.meli_percentage) != null && <> · ML banca {c.meli_percentage}%</>}
+        </span>
+        {melhor && <em className="nvs-sp-selo">Melhor margem</em>}
+      </div>
+
+      <div className="nvs-sp-camp__preco">
+        <span className="nvs-sp-rotulo">Preço final</span>
         {editavel && onPreco ? (
-          <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2 }}>
-            <input
-              type="text" inputMode="decimal" defaultValue={preco != null ? preco.toFixed(2) : ''}
-              onChange={e => onPreco(e.target.value)}
-              aria-label={`Preço na campanha ${c.name ?? c.type}`}
-              style={{ width: 80, padding: '.3rem .45rem', border: '1px solid #cfd8dc', borderRadius: 6, fontWeight: 700, textAlign: 'right', fontSize: '.85rem' }}
-            />
+          <>
+            <label className="nvs-sp-campo">
+              <span aria-hidden="true">R$</span>
+              <input
+                type="text" inputMode="decimal" defaultValue={preco != null ? preco.toFixed(2) : ''}
+                onChange={e => onPreco(e.target.value)}
+                aria-label={`Preço na campanha ${nome}`}
+              />
+            </label>
             {(c.min_discounted_price != null || c.max_discounted_price != null) && (
-              <span style={{ fontSize: '.66rem', color: '#98a2b3' }}>
+              <span className="nvs-sp-faixa">
                 {c.min_discounted_price != null ? `mín ${brl(c.min_discounted_price)}` : ''}
                 {c.min_discounted_price != null && c.max_discounted_price != null ? ' · ' : ''}
                 {c.max_discounted_price != null ? `máx ${brl(c.max_discounted_price)}` : ''}
               </span>
             )}
-          </span>
-        ) : preco != null ? brl(preco) : <span style={{ color: '#98a2b3' }}>—</span>}
-      </td>
-      <td style={{ padding: '.4rem .5rem', color: '#475467' }}>{cupom ? 'cupom' : desc > 0 ? `-${desc.toFixed(0)}%` : '--'}</td>
-      <td style={{ padding: '.4rem .5rem', fontWeight: 700, color: m != null && m < 0 ? '#c62828' : '#067647' }}>
-        {m == null || preco == null ? <span style={{ color: '#98a2b3' }}>—</span> : `${brl(m)} (${((m / preco) * 100).toFixed(0)}%)`}
-        {cupom && m != null && <div style={{ fontWeight: 400, fontSize: '.66rem', color: '#98a2b3' }}>sem o desconto do cupom</div>}
-      </td>
-      <td style={{ padding: '.4rem .5rem', textAlign: 'right' }}>
-        <button
-          onClick={onAplicar} disabled={aplicando || !c.id}
-          title={!c.id ? 'Campanha sem id: não dá para inscrever por aqui' : undefined}
-          style={{ padding: '.35rem .8rem', background: aplicando || !c.id ? '#98a2b3' : '#3483fa', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, fontSize: '.8rem', cursor: aplicando ? 'wait' : !c.id ? 'not-allowed' : 'pointer' }}
-        >
-          {aplicando ? 'Aplicando…' : 'Aplicar'}
-        </button>
-      </td>
-    </tr>
+          </>
+        ) : (
+          <b>{preco != null ? brl(preco) : '—'}</b>
+        )}
+      </div>
+
+      <div className="nvs-sp-camp__desc">
+        <span className="nvs-sp-rotulo">Desconto</span>
+        <b>{cupom ? 'cupom' : desc > 0 ? `-${desc.toFixed(0)}%` : '—'}</b>
+      </div>
+
+      <div className="nvs-sp-camp__margem">
+        <span className="nvs-sp-rotulo">Margem</span>
+        {m == null || preco == null ? (
+          <b className="nvs-sp-nada">—</b>
+        ) : (
+          <b className={m < 0 ? 'nvs-sp-neg' : 'nvs-sp-posi'}>
+            {brl(m)} <small>{((m / preco) * 100).toFixed(0)}%</small>
+          </b>
+        )}
+        {cupom && m != null && <span className="nvs-sp-faixa">sem o desconto do cupom</span>}
+      </div>
+
+      <button
+        type="button" className="nvs-sp-aplicar"
+        onClick={onAplicar} disabled={aplicando || !c.id}
+        aria-busy={aplicando || undefined}
+        title={!c.id ? 'Campanha sem id: não dá para inscrever por aqui' : undefined}
+      >
+        {aplicando ? 'Aplicando…' : 'Aplicar'}
+      </button>
+    </li>
   )
 }
 
@@ -174,6 +236,8 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
 
   const ordenadas = useMemo(
     () => [...item.candidatas].sort((a, b) => {
+      // Cupom vai para o fim: não muda o preço, então a margem dele parece sempre a maior.
+      if (ehCupom(a) !== ehCupom(b)) return ehCupom(a) ? 1 : -1
       const preco = (c: Candidata) => (ehCupom(c) ? item.preco_cheio : PROMO_TIPOS_COM_PRECO.has(c.type) ? precoPadrao(c) : precoBase(c))
       const mg = (c: Candidata) => { const p = preco(c); return p == null ? null : margem(p, item, bonusDe(c), imposto) }
       const ma = mg(a), mb = mg(b)
@@ -182,6 +246,18 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
     }),
     [item, imposto],
   )
+
+  // "Melhor margem" só entre campanhas que mudam o preço (cupom não mexe no preço e sempre ganharia).
+  const melhorKey = useMemo(() => {
+    let melhor: { k: string; m: number } | null = null
+    ordenadas.forEach((c, i) => {
+      if (ehCupom(c)) return
+      const p = PROMO_TIPOS_COM_PRECO.has(c.type) ? precoPadrao(c) : precoBase(c)
+      const m = p == null ? null : margem(p, item, bonusDe(c), imposto)
+      if (m != null && (melhor == null || m > melhor.m)) melhor = { k: chave(c, i), m }
+    })
+    return (melhor as { k: string } | null)?.k ?? null
+  }, [ordenadas, item, imposto])
 
   const aplicar = async (c: Candidata, k: string) => {
     if (!c.id) return
@@ -213,102 +289,111 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
     }
   }
 
-  const desde = item.sem_promocao_desde ? `sem promoção há ${haQuanto(item.sem_promocao_desde)}` : 'sem promoção'
+  const n = item.candidatas.length
 
   return (
-    <div style={{ border: '1px solid #e4e7ec', borderRadius: 10, background: '#fff', overflow: 'hidden' }}>
-      <div
-        onClick={onToggle} role="button" tabIndex={0} aria-expanded={aberto}
-        onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle() } }}
-        style={{ display: 'flex', gap: '.75rem', alignItems: 'center', padding: '.7rem .85rem', cursor: 'pointer' }}
-      >
-        <div style={{ width: 48, height: 48, flexShrink: 0, borderRadius: 8, overflow: 'hidden', background: '#f5f5f5', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          {item.thumbnail ? <img src={item.thumbnail} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <span style={{ color: '#ccc' }}>--</span>}
-        </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 600, fontSize: '.88rem', color: '#1d2939', lineHeight: 1.3 }}>{item.titulo}</div>
-          <div style={{ fontSize: '.74rem', color: '#98a2b3', marginTop: 2 }}>
-            {item.sku ? `SKU ${item.sku} · ` : ''}{item.item_id} · {brl(item.preco_cheio)} · {desde}
-            {item.ultima_promocao ? ` · última: "${item.ultima_promocao}"` : ''}
-          </div>
-          {item.erro && <div style={{ fontSize: '.74rem', color: '#c62828', marginTop: 2 }}>Verificação falhou: {item.erro}</div>}
-        </div>
-        <span style={{ color: '#667085', fontSize: '.8rem' }} aria-hidden>{aberto ? '▲' : '▼'}</span>
-      </div>
+    <article className={`nvs-sp-item${aberto ? ' nvs-sp-item--aberto' : ''}`}>
+      <button type="button" className="nvs-sp-item__topo" onClick={onToggle} aria-expanded={aberto}>
+        <span className="nvs-sp-foto">
+          {item.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" /> : <Icone.alerta tamanho={20} />}
+        </span>
+        <span className="nvs-sp-item__texto">
+          <span className="nvs-sp-item__titulo">{item.titulo}</span>
+          <span className="nvs-sp-item__meta">
+            {item.sku && <span className="nvs-sp-chip">SKU {item.sku}</span>}
+            <span className="nvs-sp-chip">{item.item_id}</span>
+            <span className="nvs-sp-chip nvs-sp-chip--forte">{brl(item.preco_cheio)}</span>
+            <span>
+              {item.sem_promocao_desde ? `sem promoção ${ha(item.sem_promocao_desde)}` : 'sem promoção'}
+              {item.ultima_promocao ? ` · saiu de "${item.ultima_promocao}"` : ''}
+            </span>
+          </span>
+          {item.erro && <span className="nvs-sp-item__erro">Verificação falhou: {item.erro}</span>}
+        </span>
+        <span className={`nvs-sp-contagem${n ? '' : ' nvs-sp-contagem--zero'}`}>
+          {n ? `${n} ${n === 1 ? 'campanha' : 'campanhas'}` : 'sem campanha'}
+        </span>
+        <svg className="nvs-sp-seta" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+
       {aberto && (
-        <div style={{ padding: '0 .85rem .75rem' }}>
+        <div className="nvs-sp-item__corpo">
           {ordenadas.length === 0 ? (
-            <div style={{ fontSize: '.82rem', color: '#98a2b3' }}>Nenhuma campanha disponível para este anúncio.</div>
+            <p className="nvs-sp-nota">O Mercado Livre não ofereceu nenhuma campanha para este anúncio agora. A verificação de hora em hora avisa quando aparecer uma.</p>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '.84rem' }}>
-                <thead>
-                  <tr style={{ textAlign: 'left', color: '#667085', fontSize: '.74rem' }}>
-                    <th style={{ padding: '.3rem .5rem' }}>Campanha</th>
-                    <th style={{ padding: '.3rem .5rem' }}>Preço final</th>
-                    <th style={{ padding: '.3rem .5rem' }}>Desc.</th>
-                    <th style={{ padding: '.3rem .5rem' }}>Margem</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {ordenadas.map((c, i) => {
-                    const k = chave(c, i)
-                    return (
-                      <LinhaCampanha
-                        key={k} item={item} c={c} imposto={imposto}
-                        preco={precoDe(c, k)}
-                        onPreco={PROMO_TIPOS_COM_PRECO.has(c.type) ? v => setEditados(p => ({ ...p, [k]: v })) : undefined}
-                        onAplicar={() => aplicar(c, k)}
-                        aplicando={aplicandoId === k}
-                      />
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <ul className="nvs-sp-camps">
+              {ordenadas.map((c, i) => {
+                const k = chave(c, i)
+                return (
+                  <LinhaCampanha
+                    key={k} item={item} c={c} imposto={imposto}
+                    preco={precoDe(c, k)}
+                    melhor={k === melhorKey && ordenadas.length > 1}
+                    onPreco={PROMO_TIPOS_COM_PRECO.has(c.type) ? v => setEditados(p => ({ ...p, [k]: v })) : undefined}
+                    onAplicar={() => aplicar(c, k)}
+                    aplicando={aplicandoId === k}
+                  />
+                )
+              })}
+            </ul>
           )}
           {item.custo == null && ordenadas.length > 0 && (
-            <div style={{ fontSize: '.72rem', color: '#98a2b3', marginTop: 4 }}>Sem custo cadastrado para este SKU: a margem não pode ser calculada.</div>
+            <p className="nvs-sp-nota">Sem custo cadastrado para este SKU: a margem não pode ser calculada.</p>
           )}
-          {erro && (
-            <div role="alert" style={{ marginTop: '.5rem', padding: '.5rem .75rem', background: '#ffebee', border: '1px solid #ef5350', borderRadius: 8, color: '#c62828', fontSize: '.82rem' }}>{erro}</div>
+          {item.permalink && (
+            <a className="nvs-sp-link" href={item.permalink} target="_blank" rel="noreferrer">Ver anúncio no Mercado Livre</a>
           )}
+          {erro && <p role="alert" className="nvs-sp-aviso">{erro}</p>}
         </div>
       )}
-    </div>
+    </article>
   )
 }
 
-export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
+const ICONE_ETIQUETA = (
+  <svg viewBox="0 0 48 48">
+    <path d="M7 24.5V9h15.5L41 27.5 25.5 43z" />
+    <circle cx="15" cy="17" r="2.6" />
+    <path d="M21 32l10-10M22.5 23.5h.01M29.5 30.5h.01" />
+  </svg>
+)
+
+export function SemPromocaoML({ onVoltar, onTotal }: { onVoltar: () => void; onTotal?: (n: number) => void }) {
   const [dados, setDados] = useState<Resposta | null>(null)
   const [carregando, setCarregando] = useState(true)
   const [erro, setErro] = useState('')
-  const [aba, setAba] = useState<'com' | 'sem'>('com')
+  const [filtro, setFiltro] = useState<Filtro>('com')
   const [aberto, setAberto] = useState<string | null>(null)
   const [verificando, setVerificando] = useState(false)
   const timer = useRef<number | null>(null)
+  const montado = useRef(true)
   const imposto = useMemo(lerImposto, [])
+  const reduzir = useReducedMotion()
 
   const carregar = useCallback(async () => {
     try {
       const r = await fetch(`${API_BASE}/api/ml/sem-promocao`, { cache: 'no-store' })
       const d = await r.json()
       if (!r.ok || d.erro) throw new Error(d.erro || `Erro ${r.status}`)
-      setDados(d as Resposta)
-      setErro('')
+      if (montado.current) { setDados(d as Resposta); setErro('') }
       return d as Resposta
     } catch (e) {
-      setErro('Não foi possível carregar: ' + String(e instanceof Error ? e.message : e))
+      if (montado.current) setErro('Não foi possível carregar: ' + String(e instanceof Error ? e.message : e))
       return null
     } finally {
-      setCarregando(false)
+      if (montado.current) setCarregando(false)
     }
   }, [])
 
   useEffect(() => {
+    montado.current = true
     carregar()
-    return () => { if (timer.current != null) window.clearTimeout(timer.current) }
+    return () => {
+      montado.current = false
+      if (timer.current != null) window.clearTimeout(timer.current)
+    }
   }, [carregar])
 
   const verificarAgora = async () => {
@@ -321,6 +406,7 @@ export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
       let tentativas = 0
       const checar = async () => {
         const d = await carregar()
+        if (!montado.current) return
         tentativas += 1
         if (d && d.verificado_em !== antes) { setVerificando(false); return }
         if (tentativas >= 18) {
@@ -350,58 +436,165 @@ export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
   const itens = dados?.itens ?? []
   const comCampanha = itens.filter(i => i.candidatas.length > 0)
   const semCampanha = itens.filter(i => i.candidatas.length === 0)
-  const lista = aba === 'com' ? comCampanha : semCampanha
+  const lista = filtro === 'com' ? comCampanha : filtro === 'sem' ? semCampanha : itens
+  const maior = Math.max(1, itens.length)
 
-  const abaBtn = (id: 'com' | 'sem', rotulo: string, n: number) => (
-    <button
-      onClick={() => setAba(id)}
-      style={{ padding: '.5rem 1rem', borderRadius: 8, border: '1px solid ' + (aba === id ? '#3483fa' : '#e4e7ec'), background: aba === id ? '#eaf2ff' : '#fff', color: aba === id ? '#1d4ed8' : '#475467', fontWeight: 700, fontSize: '.85rem', cursor: 'pointer' }}
-    >
-      {rotulo} ({n})
-    </button>
-  )
-
-  if (carregando) return <div style={{ padding: '2rem', textAlign: 'center', color: '#98a2b3' }}>Carregando…</div>
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '.85rem' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '.75rem', flexWrap: 'wrap' }}>
-        <div style={{ fontWeight: 800, color: '#1d2939' }}>{itens.length} anúncios</div>
-        <div style={{ fontSize: '.82rem', color: '#667085' }}>
-          {dados?.verificado_em ? `verificado há ${haQuanto(dados.verificado_em)}` : 'ainda não verificado'}
-          {dados ? ` · ${dados.total_ativos} ativos verificados` : ''}
-        </div>
-        <button
-          onClick={verificarAgora} disabled={verificando}
-          style={{ padding: '.4rem .9rem', background: '#f0f0f0', border: '1px solid #ddd', borderRadius: 6, fontWeight: 600, fontSize: '.82rem', cursor: verificando ? 'wait' : 'pointer' }}
-        >
-          {verificando ? 'Verificando…' : 'Verificar agora'}
-        </button>
+  const barra = (
+    <header className="nvs-lc-barra">
+      <button type="button" className="nvs-lc-voltar" onClick={onVoltar} aria-label="Voltar ao NVS">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14.5 5.5 8 12l6.5 6.5" />
+        </svg>
+        <span>NVS</span>
+      </button>
+      <div className="nvs-lc-marca">
+        <span className="nvs-lc-marca__icone" aria-hidden="true">{ICONE_ETIQUETA}</span>
+        <h1>Sem Promoção ML</h1>
       </div>
-
-      {erro && <div role="alert" style={{ padding: '.75rem 1rem', background: '#ffebee', border: '1px solid #ef5350', borderRadius: 8, color: '#c62828', fontSize: '.85rem' }}>{erro}</div>}
-
-      <div style={{ display: 'flex', gap: '.5rem', flexWrap: 'wrap' }}>
-        {abaBtn('com', 'Com campanha disponível', comCampanha.length)}
-        {abaBtn('sem', 'Nenhuma campanha disponível', semCampanha.length)}
-      </div>
-
-      {lista.length === 0 ? (
-        <div style={{ padding: '2rem', textAlign: 'center', color: '#98a2b3' }}>
-          {itens.length === 0 ? 'Nenhum anúncio sem promoção. 🎉' : 'Nenhum anúncio nesta aba.'}
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '.6rem' }}>
-          {lista.map(i => (
-            <CartaoItem
-              key={i.item_id} item={i} imposto={imposto}
-              aberto={aberto === i.item_id}
-              onToggle={() => setAberto(a => (a === i.item_id ? null : i.item_id))}
-              onAplicado={removerItem}
-            />
-          ))}
+      {dados && (
+        <div className="nvs-lc-barra__fim">
+          <span className="nvs-lc-barra__hora">
+            {dados.verificado_em ? `Verificado ${ha(dados.verificado_em)}` : 'Ainda não verificado'}
+          </span>
+          <button type="button" className="nvs-lc-atualizar" onClick={verificarAgora}
+            disabled={verificando}
+            aria-busy={verificando || undefined}
+            aria-label={verificando ? 'Verificando os anúncios' : 'Verificar agora'}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true" className={verificando ? 'nvs-lc-gira' : undefined}>
+              <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8" />
+              <path d="M4 3.5V8h4.5" />
+              <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16" />
+              <path d="M20 20.5V16h-4.5" />
+            </svg>
+            <span>{verificando ? 'Verificando' : 'Verificar agora'}</span>
+          </button>
         </div>
       )}
+    </header>
+  )
+
+  if (carregando || !dados) {
+    return (
+      <div className="nvs-lc">
+        {barra}
+        <main className="nvs-lc-estado" aria-busy={carregando}>
+          <motion.div
+            className="nvs-lc-estado__cartao"
+            initial={reduzir ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 260, damping: 32 }}
+          >
+            {carregando ? (
+              <>
+                <span className="nvs-lc-estado__pulso" aria-hidden="true" />
+                <h2>Procurando anúncios sem promoção</h2>
+                <p>Lendo a última verificação do Mercado Livre.</p>
+              </>
+            ) : (
+              <>
+                <span className="nvs-lc-estado__icone nvs-lc-estado__icone--erro" aria-hidden="true">
+                  <Icone.alerta tamanho={28} />
+                </span>
+                <h2>Tela indisponível</h2>
+                <p role="alert">{erro || 'Não consegui carregar os anúncios.'}</p>
+                <button type="button" className="nvs-lc-atualizar" onClick={() => { setCarregando(true); carregar() }}>
+                  Tentar de novo
+                </button>
+              </>
+            )}
+          </motion.div>
+        </main>
+      </div>
+    )
+  }
+
+  const entra = (atraso: number) =>
+    reduzir
+      ? {}
+      : {
+          initial: { opacity: 0, y: 14 },
+          animate: { opacity: 1, y: 0 },
+          transition: { type: 'spring' as const, stiffness: 260, damping: 32, delay: atraso },
+        }
+
+  const FILTROS: { id: Filtro; nome: string; n: number; tom: string; dica: string }[] = [
+    { id: 'com', nome: 'Com campanha', n: comCampanha.length, tom: 'A', dica: 'dá para aplicar já' },
+    { id: 'sem', nome: 'Sem campanha', n: semCampanha.length, tom: 'C', dica: 'ML não ofereceu nada' },
+    { id: 'todos', nome: 'Todos', n: itens.length, tom: 'todas', dica: 'fora de promoção' },
+  ]
+
+  return (
+    <div className="nvs-lc">
+      {barra}
+
+      <main className="nvs-lc-pagina">
+        <motion.section className="nvs-lc-hero" aria-labelledby="nvs-sp-hero" {...entra(0)}>
+          <div>
+            <h2 className="nvs-lc-hero__rotulo" id="nvs-sp-hero">Fora de promoção</h2>
+            <p className="nvs-lc-hero__num">
+              {itens.length.toLocaleString('pt-BR')}
+              <span className="nvs-lc-hero__un">{itens.length === 1 ? 'anúncio' : 'anúncios'}</span>
+            </p>
+            <p className="nvs-lc-hero__sub">
+              de <strong>{dados.total_ativos.toLocaleString('pt-BR')} ativos</strong> no Mercado Livre
+            </p>
+            <p className="nvs-lc-hero__conta">
+              Conferido sozinho de hora em hora. Abra o anúncio, compare a margem de cada campanha e aplique a melhor.
+            </p>
+          </div>
+
+          <div className="nvs-lc-curvas">
+            <div className="nvs-lc-curvas__faixa" aria-hidden="true">
+              {comCampanha.length > 0 && <span className="nvs-lc-curvas__seg nvs-lc-tom--A" style={{ flexGrow: comCampanha.length / maior }} />}
+              {semCampanha.length > 0 && <span className="nvs-lc-curvas__seg nvs-lc-tom--C" style={{ flexGrow: semCampanha.length / maior }} />}
+            </div>
+            <div className="nvs-lc-curvas__botoes nvs-sp-filtros" role="group" aria-label="Filtrar anúncios">
+              {FILTROS.map(f => (
+                <button
+                  key={f.id} type="button"
+                  className={`nvs-lc-curva-btn nvs-lc-tom--${f.tom}`}
+                  aria-pressed={filtro === f.id}
+                  onClick={() => setFiltro(f.id)}
+                >
+                  <span className="nvs-lc-curva-btn__nome">{f.nome}</span>
+                  <span className="nvs-lc-curva-btn__n">{f.n.toLocaleString('pt-BR')}</span>
+                  <span className="nvs-lc-curva-btn__un">{f.dica}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </motion.section>
+
+        {erro && <p role="alert" className="nvs-sp-aviso nvs-sp-aviso--topo">{erro}</p>}
+
+        {lista.length === 0 ? (
+          <motion.div className="nvs-lc-vazio" {...entra(0.08)}>
+            <span className="nvs-lc-estado__icone" aria-hidden="true">{ICONE_ETIQUETA}</span>
+            <h2>{!dados.verificado_em ? 'Ainda não verificado' : itens.length === 0 ? 'Tudo em promoção' : 'Nada neste filtro'}</h2>
+            <p>
+              {!dados.verificado_em
+                ? 'A primeira verificação roda sozinha alguns minutos depois que o sistema sobe. Para ver agora, clique em Verificar agora.'
+                : itens.length === 0
+                ? 'Todos os anúncios ativos estão em alguma campanha.'
+                : filtro === 'com'
+                  ? 'Nenhum anúncio fora de promoção tem campanha disponível agora.'
+                  : 'Todos os anúncios fora de promoção têm campanha disponível.'}
+            </p>
+          </motion.div>
+        ) : (
+          <motion.div className="nvs-sp-lista" {...entra(0.08)}>
+            {lista.map(i => (
+              <CartaoItem
+                key={i.item_id} item={i} imposto={imposto}
+                aberto={aberto === i.item_id}
+                onToggle={() => setAberto(a => (a === i.item_id ? null : i.item_id))}
+                onAplicado={removerItem}
+              />
+            ))}
+          </motion.div>
+        )}
+      </main>
     </div>
   )
 }
