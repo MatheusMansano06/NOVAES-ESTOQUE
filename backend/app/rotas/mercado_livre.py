@@ -4,6 +4,7 @@ from starlette.requests import Request
 from database import SessionLocal
 from sqlalchemy.orm import load_only
 import json
+import logging
 import re
 import time
 import urllib.error
@@ -167,7 +168,10 @@ async def ml_promocao_inscrever(request: Request):
     resultado = ml.inscrever_em_promocao(item_id, promotion_id, promotion_type, deal_price)
     code = 200 if not resultado.get("erro") else 502
     if code == 200:
-        promocao_ml.verificar_item(item_id)
+        try:
+            promocao_ml.verificar_item(item_id)
+        except Exception:  # a inscrição já valeu no ML; a próxima rodada horária corrige o status
+            logging.getLogger(__name__).exception("falha ao reverificar promoção de %s", item_id)
     return JSONResponse(resultado, status_code=code, headers={"Cache-Control": "no-store"})
 
 

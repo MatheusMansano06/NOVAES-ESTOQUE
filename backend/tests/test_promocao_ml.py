@@ -187,3 +187,13 @@ def test_inscrever_reverifica_item(rota, monkeypatch):
     monkeypatch.setattr(promocao_ml, "verificar_item", visto.append)
     r = rota.post("/api/ml/promocoes/itens/MLBPROMO1/inscrever", json={"promotion_id": "P1", "promotion_type": "DEAL"})
     assert r.status_code == 200 and visto == ["MLBPROMO1"]
+
+
+def test_inscrever_ok_mesmo_se_reverificar_falhar(rota, monkeypatch):
+    from app.rotas import mercado_livre as rml
+    def quebra(_):
+        raise RuntimeError("banco")
+    monkeypatch.setattr(rml.ml, "inscrever_em_promocao", lambda *a: {"ok": True})
+    monkeypatch.setattr(promocao_ml, "verificar_item", quebra)
+    r = rota.post("/api/ml/promocoes/itens/MLBPROMO1/inscrever", json={"promotion_id": "P1", "promotion_type": "DEAL"})
+    assert r.status_code == 200 and r.json()["ok"] is True
