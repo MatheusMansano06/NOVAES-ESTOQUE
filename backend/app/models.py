@@ -727,5 +727,5 @@ class MLPromocaoStatus(Base):
     promocoes_json = Column(Text, default="[]")
     sem_promocao_desde = Column(DateTime, nullable=True)
     ultima_promocao = Column(String(255), nullable=True)   # "Nome (TIPO)"
-    verificado_em = Column(DateTime, nullable=False)
+    verificado_em = Column(DateTime, nullable=True)   # None = nunca verificado com sucesso
     erro = Column(Text, nullable=True)

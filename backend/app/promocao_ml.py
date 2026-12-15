@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from app.agentes import ENVIOS_EM_PARALELO, STATUS_PROMOCAO_VALIDA, TIPOS_QUE_NAO_SAO_PROMOCAO, _buscar_promocoes_ml
+from app.agentes import ENVIOS_EM_PARALELO, _buscar_promocoes_ml, _tem_promocao
 from app.integracoes.mercado_livre import ml
 from app.models import MercadoLivreItemCache, MLPromocaoStatus
 from database import SessionLocal
@@ -20,9 +20,7 @@ def _lista(resposta: Any) -> List[dict]:
 
 
 def _validas(resposta: Any) -> List[dict]:
-    return [p for p in _lista(resposta)
-            if str(p.get("status") or "").lower() in STATUS_PROMOCAO_VALIDA
-            and str(p.get("type") or "").upper() not in TIPOS_QUE_NAO_SAO_PROMOCAO]
+    return [p for p in _lista(resposta) if _tem_promocao([p])]
 
 
 def candidatas(resposta: Any) -> List[dict]:
@@ -33,9 +31,8 @@ def candidatas(resposta: Any) -> List[dict]:
 def registrar(db, item_id: str, resposta: Optional[Any], agora: datetime) -> MLPromocaoStatus:
     """Aplica as transições. Sem resposta não é o mesmo que sem promoção: mantém o estado e grava o erro."""
     status = db.get(MLPromocaoStatus, item_id)
-    novo = status is None
-    if novo:
-        status = MLPromocaoStatus(item_id=item_id, tem_promocao=False, verificado_em=agora)
+    if status is None:
+        status = MLPromocaoStatus(item_id=item_id, tem_promocao=False, verificado_em=None)
         db.add(status)
     if resposta is None:
         status.erro = "sem resposta do Mercado Livre"
@@ -45,7 +42,7 @@ def registrar(db, item_id: str, resposta: Optional[Any], agora: datetime) -> MLP
             status.sem_promocao_desde = None
             p = validas[0]
             status.ultima_promocao = f"{p.get('name') or p.get('id') or '?'} ({str(p.get('type') or '?').upper()})"
-        elif novo or status.tem_promocao:
+        elif status.sem_promocao_desde is None:
             status.sem_promocao_desde = agora
         status.tem_promocao = bool(validas)
         status.promocoes_json = json.dumps(_lista(resposta), ensure_ascii=False)

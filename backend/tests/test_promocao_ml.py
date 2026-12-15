@@ -54,6 +54,16 @@ def test_sem_resposta_mantem_estado(db):
     assert s.verificado_em == T0
 
 
+def test_primeira_vez_sem_resposta_depois_sem_promocao(db):
+    s = promocao_ml.registrar(db, "MLBPROMO1", None, T0)
+    assert s.verificado_em is None and s.erro
+    s = promocao_ml.registrar(db, "MLBPROMO1", [], T1)
+    assert s.tem_promocao is False
+    assert s.sem_promocao_desde == T1
+    assert s.verificado_em == T1
+    assert s.erro is None
+
+
 def test_desconto_proprio_nao_conta(db):
     s = promocao_ml.registrar(db, "MLBPROMO1", [{"status": "started", "type": "PRICE_DISCOUNT"}], T0)
     assert s.tem_promocao is False
