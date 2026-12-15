@@ -51,17 +51,75 @@
   gap: 16px;
   width: 100%;
   padding: 14px 18px 14px 14px;
-  border: 0;
   border-radius: 24px;
+  cursor: pointer;
+}
+
+.nvs-sp-abrir {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
   background: none;
   color: inherit;
-  text-align: left;
   cursor: pointer;
   outline: none;
 }
 
-.nvs-sp-item__topo:focus-visible {
+.nvs-sp-abrir:focus-visible {
   box-shadow: var(--lc-anel);
+}
+
+/* SKU e MLB: chips que copiam no clique. */
+.nvs-sp-copiar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  cursor: copy;
+  outline: none;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.nvs-sp-copiar svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.55;
+}
+
+.nvs-sp-copiar:hover {
+  background: rgba(10, 92, 255, 0.1);
+  color: var(--lc-azul-tinta);
+}
+
+.nvs-sp-copiar:hover svg {
+  opacity: 1;
+}
+
+.nvs-sp-copiar:focus-visible {
+  box-shadow: var(--lc-anel);
+}
+
+.nvs-sp-copiar--ok,
+.nvs-sp-copiar--ok:hover {
+  background: #dff5e6;
+  color: #1d7a43;
+}
+
+.nvs-sp-copiar--ok svg {
+  opacity: 1;
+  stroke-width: 2.6;
 }
 
 .nvs-sp-foto {
@@ -404,7 +462,7 @@
     flex-basis: calc(100% - 64px);
   }
 
-  .nvs-sp-contagem {
+  .nvs-sp-abrir {
     margin-left: 64px;
   }
 

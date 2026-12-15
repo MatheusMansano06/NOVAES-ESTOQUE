@@ -212,6 +212,36 @@ function LinhaCampanha({ item, c, imposto, preco, melhor, onPreco, onAplicar, ap
   )
 }
 
+// Chip que copia o valor; mostra "Copiado" por um instante.
+function BotaoCopiar({ rotulo, valor, texto }: { rotulo: string; valor: string; texto: string }) {
+  const [ok, setOk] = useState(false)
+  const copiar = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    try {
+      await navigator.clipboard.writeText(valor)
+    } catch {
+      // Sem permissão de área de transferência (http): cai no método antigo.
+      const t = document.createElement('textarea')
+      t.value = valor
+      document.body.appendChild(t)
+      t.select()
+      document.execCommand('copy')
+      t.remove()
+    }
+    setOk(true)
+    window.setTimeout(() => setOk(false), 1400)
+  }
+  return (
+    <button type="button" className={`nvs-sp-chip nvs-sp-copiar${ok ? ' nvs-sp-copiar--ok' : ''}`} onClick={copiar}
+      title={`Copiar ${rotulo}`} aria-label={ok ? `${rotulo} copiado` : `Copiar ${rotulo} ${valor}`}>
+      <span>{ok ? 'Copiado' : texto}</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        {ok ? <path d="m5 12.5 4.5 4.5L19 7.5" /> : <><rect x="8.5" y="8.5" width="11" height="11" rx="2.5" /><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2" /></>}
+      </svg>
+    </button>
+  )
+}
+
 function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
   item: ItemSemPromo
   imposto: number
@@ -293,15 +323,16 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
 
   return (
     <article className={`nvs-sp-item${aberto ? ' nvs-sp-item--aberto' : ''}`}>
-      <button type="button" className="nvs-sp-item__topo" onClick={onToggle} aria-expanded={aberto}>
+      {/* O topo inteiro abre/fecha no clique; o botão da direita é o controle acessível. SKU e MLB copiam. */}
+      <div className="nvs-sp-item__topo" onClick={onToggle}>
         <span className="nvs-sp-foto">
           {item.thumbnail ? <img src={item.thumbnail} alt="" loading="lazy" /> : <Icone.alerta tamanho={20} />}
         </span>
         <span className="nvs-sp-item__texto">
           <span className="nvs-sp-item__titulo">{item.titulo}</span>
           <span className="nvs-sp-item__meta">
-            {item.sku && <span className="nvs-sp-chip">SKU {item.sku}</span>}
-            <span className="nvs-sp-chip">{item.item_id}</span>
+            {item.sku && <BotaoCopiar rotulo="SKU" valor={item.sku} texto={`SKU ${item.sku}`} />}
+            <BotaoCopiar rotulo="MLB" valor={item.item_id} texto={item.item_id} />
             <span className="nvs-sp-chip nvs-sp-chip--forte">{brl(item.preco_cheio)}</span>
             <span>
               {item.sem_promocao_desde ? `sem promoção ${ha(item.sem_promocao_desde)}` : 'sem promoção'}
@@ -310,13 +341,19 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
           </span>
           {item.erro && <span className="nvs-sp-item__erro">Verificação falhou: {item.erro}</span>}
         </span>
-        <span className={`nvs-sp-contagem${n ? '' : ' nvs-sp-contagem--zero'}`}>
-          {n ? `${n} ${n === 1 ? 'campanha' : 'campanhas'}` : 'sem campanha'}
-        </span>
-        <svg className="nvs-sp-seta" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-      </button>
+        <button
+          type="button" className="nvs-sp-abrir" aria-expanded={aberto}
+          aria-label={`${aberto ? 'Fechar' : 'Ver'} campanhas de ${item.titulo}`}
+          onClick={e => { e.stopPropagation(); onToggle() }}
+        >
+          <span className={`nvs-sp-contagem${n ? '' : ' nvs-sp-contagem--zero'}`}>
+            {n ? `${n} ${n === 1 ? 'campanha' : 'campanhas'}` : 'sem campanha'}
+          </span>
+          <svg className="nvs-sp-seta" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+      </div>
 
       {aberto && (
         <div className="nvs-sp-item__corpo">
