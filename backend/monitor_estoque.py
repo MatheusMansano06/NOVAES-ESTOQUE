@@ -71,7 +71,8 @@ def _req(path: str, metodo: str = "GET", corpo: Optional[Dict] = None) -> Option
     # A API exige sessão: o monitor assina a própria, curta, com o SESSION_SECRET do processo.
     from app import seguranca
     token = seguranca.criar_sessao(None, "MONITOR", "operador", validade=300)
-    headers = {"Accept": "application/json", "Cookie": f"{seguranca.COOKIE}={token}"}
+    # X-NVS: escrita sem ele é recusada (bloqueio de origem); o monitor fala como as telas do NVS.
+    headers = {"Accept": "application/json", "Cookie": f"{seguranca.COOKIE}={token}", "X-NVS": "1"}
     if data:
         headers["Content-Type"] = "application/json"
     try:
@@ -131,18 +132,20 @@ def _situacao(produto: Dict) -> str:
 
 
 def saldos_olist() -> Dict[str, float]:
-    """Saldo da Olist por SKU. Vem do snapshot que a Lista de Compra já mantém
-    atualizado em segundo plano — uma requisição em vez de uma por produto."""
-    resp = _req("/api/lista-compra")
-    itens = (resp or {}).get("itens") or []
-    saldos: Dict[str, float] = {}
-    for item in itens:
-        if not item.get("tem_estoque_olist"):
-            continue  # sem snapshot não dá pra afirmar saldo nenhum
-        sku = str(item.get("sku") or "").strip().upper()
-        if sku:
-            saldos[sku] = float(item.get("estoque_organico") or 0)
-    return saldos
+    """Saldo da Olist por SKU, lido do snapshot mantido em segundo plano
+    (app/utils/saldo_olist.py) — uma consulta ao banco em vez de uma por produto.
+    SKU sem snapshot fica de fora: não dá pra afirmar saldo nenhum."""
+    from database import SessionLocal
+    from app.utils.saldo_olist import saldos
+
+    db = SessionLocal()
+    try:
+        return saldos(db)
+    except Exception as e:
+        print(f"[MONITOR] Falha ao ler o saldo da Olist: {e}")
+        return {}
+    finally:
+        db.close()
 
 
 def desconto_tarifa(item_id: str) -> Optional[float]:

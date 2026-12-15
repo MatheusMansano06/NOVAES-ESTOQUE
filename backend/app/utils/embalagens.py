@@ -10,6 +10,7 @@ Estoque de Embalagens — auto-match por dimensão, custo médio e baixa por ven
 """
 
 import json
+import threading
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -93,9 +94,21 @@ def resolver_caixa(sku: Optional[str], prod_dims: Optional[List[float]],
     return caixa_para_produto(prod_dims, caixas)
 
 
+# O job e o botão "processar baixas" rodam em threads diferentes: sem a trava os dois leem o mesmo
+# checkpoint e descontam a mesma venda duas vezes.
+_TRAVA_BAIXAS = threading.Lock()
+
+
 def processar_baixas_embalagem(db) -> Dict:
     """Desconta embalagens conforme o crescimento de vendas de cada anúncio.
-    Na 1ª vez inicializa o checkpoint sem descontar histórico. Idempotente."""
+    Na 1ª vez inicializa o checkpoint sem descontar histórico. Idempotente.
+    Uma execução por vez (_TRAVA_BAIXAS); quem esperou relê o checkpoint gravado pela anterior."""
+    with _TRAVA_BAIXAS:
+        db.expire_all()
+        return _processar_baixas_embalagem(db)
+
+
+def _processar_baixas_embalagem(db) -> Dict:
     ativas, caixas, inserts = _caixas_e_inserts(db)
     por_id = {e.id: e for e in ativas}
     vinculos = _vinculos(db)

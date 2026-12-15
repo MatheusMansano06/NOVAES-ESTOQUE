@@ -14,6 +14,21 @@ LIMITE_POR_MINUTO = 100  # a Olist libera 120 req/min; fica abaixo com folga
 # ponytail: ritmo contado só nas chamadas da Central; o estoque tem o próprio. Somar os dois se a Olist devolver 429 com frequência.
 
 _http = httpx.Client(timeout=20)
+
+MSG_INCERTO = "A Olist não respondeu a tempo. Confira o saldo na Olist antes de repetir."
+
+
+class OlistIncerto(RuntimeError):
+    """O pedido de estoque saiu mas a Olist não respondeu (timeout, conexão caída, erro de gateway):
+    o lançamento PODE ter entrado. Quem chama não repete sozinho; o operador confere a Olist."""
+
+
+def eh_incerto(erro: Exception) -> bool:
+    """Erro em que o lançamento pode ter entrado. Conexão que nem abriu (DNS, recusada) é falha comum."""
+    if isinstance(erro, OlistIncerto):
+        return True
+    return isinstance(erro, httpx.TransportError) and not isinstance(
+        erro, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol))
 _lock_ritmo = threading.Lock()
 _chamadas: deque[float] = deque()
 
@@ -76,7 +91,14 @@ def v2(metodo: str, **campos) -> dict:
 
 
 def post(path: str, corpo: dict) -> dict:
-    r = _chamar("POST", path, json=corpo)
+    try:
+        r = _chamar("POST", path, json=corpo)
+    except httpx.HTTPError as e:
+        if eh_incerto(e):
+            raise OlistIncerto(f"{MSG_INCERTO} ({type(e).__name__})") from e
+        raise RuntimeError(f"Olist {path}: sem conexão ({type(e).__name__})") from e
+    if r.status_code in (500, 502, 504):  # gateway/servidor: pode ter processado
+        raise OlistIncerto(f"{MSG_INCERTO} (HTTP {r.status_code})")
     if r.is_error:
         raise RuntimeError(f"Olist {path}: HTTP {r.status_code} {r.text[:300]}")
     return r.json() if r.content else {}

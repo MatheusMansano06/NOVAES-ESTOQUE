@@ -159,3 +159,89 @@ def test_operador_entra_sem_sessao_previa_e_dura_90_dias(operador_temp):
 def test_lista_operadores_abre_sem_cookie():
     r = _cliente().get("/api/operadores")
     assert r.status_code == 200 and "operadores" in r.json()
+
+
+# --- Bloqueio de origem sem PIN (C4): escrita só das telas do NVS ----------------
+# Aba aberta antes do deploy não manda o X-NVS: cada tela lê um campo diferente (erro/error/detail).
+_TEXTO_RECUSA = "Esta tela está desatualizada. Recarregue a página (F5) e tente de novo."
+RECUSA = {"erro": _TEXTO_RECUSA, "error": _TEXTO_RECUSA, "detail": _TEXTO_RECUSA}
+
+
+def _de_fora():
+    """Cliente sem o X-NVS que o conftest põe: o que uma página qualquer mandaria sem preflight."""
+    c = _cliente()
+    del c.headers["X-NVS"]
+    return c
+
+
+def test_post_sem_cabecalho_nvs_recusa_403():
+    r = _de_fora().post("/api/sessao/sair")
+    assert r.status_code == 403 and r.json() == RECUSA
+
+
+def test_put_patch_delete_sem_cabecalho_recusa_403():
+    c = _de_fora()
+    for metodo in ("put", "patch", "delete"):
+        r = getattr(c, metodo)("/api/operadores/999999")
+        assert r.status_code == 403 and r.json() == RECUSA, metodo
+
+
+def test_post_com_origin_de_fora_recusa_403():
+    c = _cliente()
+    for cabecalhos in ({"Origin": "https://site-malicioso.com"},
+                       {"Origin": "http://testserver.malicioso.com"},
+                       {"Origin": "null"},
+                       {"Sec-Fetch-Site": "cross-site"},
+                       {"Origin": "http://testserver", "Sec-Fetch-Site": "cross-site"}):
+        r = c.post("/api/sessao/sair", headers=cabecalhos)
+        assert r.status_code == 403 and r.json() == RECUSA, cabecalhos
+
+
+def test_post_com_cabecalho_e_mesma_origem_passa():
+    c = _cliente()
+    assert c.post("/api/sessao/sair").status_code == 200  # sem Origin (script/servidor com o cabeçalho)
+    assert c.post("/api/sessao/sair", headers={"Origin": "http://testserver",
+                                               "Sec-Fetch-Site": "same-origin"}).status_code == 200
+    # Dev: Vite em localhost:5173 chamando a API em localhost:8000 (VITE_API_URL) é same-site.
+    assert c.post("/api/sessao/sair", headers={"Origin": "http://localhost:5173",
+                                               "Sec-Fetch-Site": "same-site"}).status_code == 200
+
+
+def test_origem_de_dev_nao_vale_em_producao(monkeypatch):
+    monkeypatch.setattr(seguranca, "EM_PRODUCAO", True)
+    r = _cliente().post("/api/sessao/sair", headers={"Origin": "http://localhost:5173"})
+    assert r.status_code == 403 and r.json() == RECUSA
+
+
+class _BancoFalso:
+    def add(self, *_): pass
+    def commit(self): pass
+    def close(self): pass
+
+
+def test_webhook_ml_isento(monkeypatch):
+    from app.rotas import mercado_livre as rotas_ml
+    monkeypatch.setattr(rotas_ml, "SessionLocal", _BancoFalso)  # não grava notificação de teste no banco
+    r = _de_fora().post("/api/ml/notificacoes", json={"topic": "x"},
+                        headers={"Origin": "https://api.mercadolibre.com", "Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 200
+
+
+def test_get_nao_exige_cabecalho():
+    r = _de_fora().get("/api/health", headers={"Origin": "https://site-malicioso.com"})
+    assert r.status_code == 200
+
+
+def test_chave_de_servico_passa_sem_cabecalho(monkeypatch):
+    monkeypatch.setattr(seguranca, "CHAVE_AGENTES", "chave-de-teste-dos-agentes")
+    r = _de_fora().post("/api/sessao/sair", headers={"x-chave-agentes": "chave-de-teste-dos-agentes"})
+    assert r.status_code == 200
+
+
+def test_chave_de_servico_errada_ou_sem_chave_configurada_recusa(monkeypatch):
+    monkeypatch.setattr(seguranca, "CHAVE_AGENTES", "chave-de-teste-dos-agentes")
+    r = _de_fora().post("/api/sessao/sair", headers={"x-chave-agentes": "errada"})
+    assert r.status_code == 403 and r.json() == RECUSA
+    monkeypatch.setattr(seguranca, "CHAVE_AGENTES", "")
+    r = _de_fora().post("/api/sessao/sair", headers={"x-chave-agentes": ""})
+    assert r.status_code == 403 and r.json() == RECUSA

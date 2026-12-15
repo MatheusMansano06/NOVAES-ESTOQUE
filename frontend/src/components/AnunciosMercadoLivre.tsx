@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, type CSSProperties } from 'react'
+import { inteiroNaoNegativo, mensagemErro } from '../services/quantidade'
 import { Precificador, type PricingSnapshot, loadPricingSummaryMap, loadPriceHistory } from './Precificador'
 import { ModalEditarAnuncio } from './ModalEditarAnuncio'
 import { ModalVendasAnuncio } from './ModalVendasAnuncio'
@@ -1154,6 +1155,18 @@ function SkuChip({ sku, onCopiado }: { sku: string; onCopiado: () => void }) {
   )
 }
 
+// Duplicação: lê antes o estoque que a cópia vai ter (o confirm mostra) e manda de volta no POST;
+// o servidor recusa se mudou no meio.
+async function previaEstoqueDuplicar(id: string): Promise<{ estoque: number; texto: string }> {
+  const r = await fetch(`${API_BASE}/api/ml/anuncios/${id}/duplicar`)
+  const d = await r.json()
+  if (!r.ok || d.erro) throw new Error(mensagemErro(d, 'Não consegui ler o estoque do anúncio'))
+  const vars = (d.variacoes || []) as { combinacao: string; quantidade: number }[]
+  const texto = `Estoque que será copiado: ${d.estoque} un`
+    + (vars.length ? `\n${vars.map((v) => `• ${v.combinacao || 'variação'}: ${v.quantidade} un`).join('\n')}` : '')
+  return { estoque: d.estoque, texto }
+}
+
 function StockEditor({ anuncio, onSaved, onMsg }: { anuncio: Anuncio; onSaved: () => void; onMsg: (t: 'ok' | 'erro', s: string) => void }) {
   const [editando, setEditando] = useState(false)
   const [valor, setValor] = useState(String(anuncio.disponivel ?? 0))
@@ -1162,8 +1175,10 @@ function StockEditor({ anuncio, onSaved, onMsg }: { anuncio: Anuncio; onSaved: (
   const finalizado = anuncio.status === 'closed'
 
   const salvar = async () => {
-    const q = parseInt(valor, 10)
-    if (isNaN(q) || q < 0) { onMsg('erro', 'Informe uma quantidade válida'); return }
+    if (salvando) return
+    const q = inteiroNaoNegativo(valor)
+    if (q === null) { onMsg('erro', 'Informe um número inteiro de unidades (sem fração).'); return }
+    if (!window.confirm(`Mudar o estoque deste anúncio no Mercado Livre de ${anuncio.disponivel ?? 0} para ${q} un?`)) return
     setSalvando(true)
     try {
       const r = await fetch(`${API_BASE}/api/ml/anuncios/${anuncio.id}/estoque`, {
@@ -1172,7 +1187,7 @@ function StockEditor({ anuncio, onSaved, onMsg }: { anuncio: Anuncio; onSaved: (
         body: JSON.stringify({ quantidade: q }),
       })
       const d = await r.json()
-      if (!r.ok || d.erro) throw new Error(d.erro || 'Falha ao atualizar o estoque')
+      if (!r.ok || d.erro) throw new Error(mensagemErro(d, 'Falha ao atualizar o estoque'))
       onMsg('ok', `Estoque atualizado para ${d.quantidade_nova ?? q}`)
       setEditando(false)
       onSaved()
@@ -1273,14 +1288,20 @@ function MenuAcoes({ anuncio, onChanged, onMsg, onAbrirEditor, onPedirCategoria 
 
   // Duplicação: cria um anúncio NOVO pausado. abrirEditor=true abre a edição no item novo.
   const duplicar = async (abrirEditor: boolean) => {
+    if (ocupado) return
     setAberto(false)
     setOcupado(true)
     try {
+      const previa = await previaEstoqueDuplicar(id)
+      const pergunta = abrirEditor
+        ? 'Duplicar este anúncio e abrir a edição no novo? Será criado um novo anúncio PAUSADO.'
+        : 'Duplicar este anúncio igual? Será criado um novo anúncio PAUSADO.'
+      if (!window.confirm(`${pergunta}\n\n${previa.texto}`)) return
       const r = await fetch(`${API_BASE}/api/ml/anuncios/${id}/duplicar`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ estoque: previa.estoque }),
       })
       const d = await r.json()
-      if (!r.ok || d.erro) throw new Error(d.erro || 'Falha ao duplicar o anúncio')
+      if (!r.ok || d.erro) throw new Error(mensagemErro(d, 'Falha ao duplicar o anúncio'))
       onMsg('ok', `Anúncio duplicado e pausado (${d.novo_id}). Está na aba Pausados.`)
       if (abrirEditor && d.novo_id) {
         onAbrirEditor({ ...anuncio, id: d.novo_id, status: 'paused', permalink: d.permalink, vendidos: 0 })
@@ -1293,7 +1314,7 @@ function MenuAcoes({ anuncio, onChanged, onMsg, onAbrirEditor, onPedirCategoria 
       setOcupado(false)
     }
   }
-  const duplicarIgual = () => { if (window.confirm('Duplicar este anúncio igual? Será criado um novo anúncio PAUSADO.')) duplicar(false) }
+  const duplicarIgual = () => duplicar(false)
   const duplicarEditando = () => duplicar(true)
   const duplicarOutraCategoria = () => { setAberto(false); onPedirCategoria(anuncio) }
 
@@ -1352,15 +1373,16 @@ function CategoriaPickerModal({ anuncio, onClose, onMsg, onDone }: { anuncio: An
 
   const escolher = async (cat: CategoriaML) => {
     if (duplicando) return
-    if (!window.confirm(`Duplicar este anúncio na categoria:\n\n${cat.category_name || cat.category_id}\n\nSerá criado um novo anúncio PAUSADO.`)) return
     setDuplicando(true)
     try {
+      const previa = await previaEstoqueDuplicar(anuncio.id)
+      if (!window.confirm(`Duplicar este anúncio na categoria:\n\n${cat.category_name || cat.category_id}\n\nSerá criado um novo anúncio PAUSADO.\n\n${previa.texto}`)) return
       const r = await fetch(`${API_BASE}/api/ml/anuncios/${anuncio.id}/duplicar`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ category_id: cat.category_id }),
+        body: JSON.stringify({ category_id: cat.category_id, estoque: previa.estoque }),
       })
       const d = await r.json()
-      if (!r.ok || d.erro) throw new Error(d.erro || 'Falha ao duplicar nesta categoria')
+      if (!r.ok || d.erro) throw new Error(mensagemErro(d, 'Falha ao duplicar nesta categoria'))
       onMsg('ok', `Anúncio duplicado na categoria ${cat.category_name || cat.category_id} (pausado, ${d.novo_id}).`)
       onDone()
     } catch (e) {

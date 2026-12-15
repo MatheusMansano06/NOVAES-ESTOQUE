@@ -234,7 +234,8 @@ def compras_por_sku(db) -> Dict[str, Any]:
     from app.models import ItemEstoque, NotaFiscal, StatusEstoque
 
     linhas = (db.query(ItemEstoque.olist_sku, ItemEstoque.quantidade_nf, ItemEstoque.quantidade_confirmada,
-                       ItemEstoque.preco_unitario, ItemEstoque.status, NotaFiscal.fornecedor, NotaFiscal.cnpj,
+                       ItemEstoque.preco_unitario, ItemEstoque.status, ItemEstoque.estoque_olist_atualizado_em,
+                       NotaFiscal.fornecedor, NotaFiscal.cnpj,
                        NotaFiscal.numero_nf, NotaFiscal.data_emissao)
               .join(NotaFiscal, NotaFiscal.id == ItemEstoque.nf_id)
               .filter(ItemEstoque.olist_sku.isnot(None), ItemEstoque.olist_sku != "")
@@ -243,7 +244,8 @@ def compras_por_sku(db) -> Dict[str, Any]:
     for r in linhas:
         s = skus.setdefault(r.olist_sku.strip().upper(), {"compras": [], "em_conferencia": 0.0})
         qtd = float(r.quantidade_confirmada if r.quantidade_confirmada is not None else r.quantidade_nf or 0)
-        if r.status == StatusEstoque.QUARENTENA:
+        # O status fica em quarentena mesmo depois de subir: o que já subiu está no saldo da Olist.
+        if r.status == StatusEstoque.QUARENTENA and r.estoque_olist_atualizado_em is None:
             s["em_conferencia"] += float(r.quantidade_nf or 0)
         if len(s["compras"]) < COMPRAS_POR_SKU:
             s["compras"].append({"fornecedor": r.fornecedor, "cnpj": r.cnpj, "nf_numero": r.numero_nf,

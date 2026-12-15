@@ -8,7 +8,7 @@ import { DivergenciasFull } from './components/DivergenciasFull'
 import { AnunciosMercadoLivre } from './components/AnunciosMercadoLivre'
 import { Garimpador } from './components/Garimpador'
 import { GestaoOperadores } from './components/GestaoOperadores'
-import { ListaCompra } from './components/ListaCompra'
+import { ListaCompraNova } from './components/compras/ListaCompraNova'
 import { RadarFull } from './components/RadarFull'
 import { DivergenciaDimensoes } from './components/DivergenciaDimensoes'
 import { NegociacaoShopee } from './components/NegociacaoShopee'
@@ -24,8 +24,8 @@ import { DashboardShopee } from './components/DashboardShopee'
 import './platform-theme.css'
 import './dashboard-shopee.css'
 import { AppShell, type ShellNavGroup, type ShellStatusItem } from './components/AppShell'
+import { AVISO_INCERTO, inteiroNaoNegativo, mensagemErro } from './services/quantidade'
 import {
-  avisarSeSessaoExpirou,
   baixarMultiplosOuPdfs,
   clearOperadorSessao,
   EVENTO_SESSAO_EXPIRADA,
@@ -78,6 +78,8 @@ interface ItemNota {
   olist_produto_id?: string | null
   olist_sku?: string | null
   estoque_olist_atualizado_em?: string | null
+  envio_olist_estado?: 'enviando' | 'incerto' | null  // subida na Olist em voo ou sem resposta
+  envio_olist_incerto?: { produto_id?: string; tipo?: string; quantidade?: number; ids?: number[] } | null  // o que foi pedido
 }
 
 interface ProdutoEstoque {
@@ -426,7 +428,6 @@ function App() {
   useEffect(() => {
     if (!escolhendoPlataforma) return
     let vivo = true
-    // credentials explícito: no 1º render este efeito roda antes do wrapper de fetch logo abaixo.
     fetch(`${API_BASE}/api/operadores`, { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -437,22 +438,6 @@ function App() {
       vivo = false
     }
   }, [escolhendoPlataforma])
-
-  useEffect(() => {
-    const originalFetch = window.fetch.bind(window)
-
-    // Todo fetch do app leva o cookie de sessão (em dev a API está em outra porta) e avisa em 401.
-    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const res = await originalFetch(input, { credentials: 'include', ...(init || {}) })
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      avisarSeSessaoExpirou(res.status, url)
-      return res
-    }) as typeof window.fetch
-
-    return () => {
-      window.fetch = originalFetch
-    }
-  }, [])
 
   const loadIntegracoes = async () => {
     try {
@@ -593,6 +578,17 @@ function App() {
       alert('❌ Anúncio Olist sem ID — selecione o anúncio novamente.')
       return
     }
+    if (vinculandoCandidato) return
+    // O confirm diz o que acontece na Olist. Daqui nunca sai transferência de baixa: item já baixado
+    // e já vinculado nem mostra o botão, e quantidade_transferir 0 faz o servidor recusar (409) se,
+    // no meio, ele virou uma transferência.
+    const baixado = cand.baixa_aplicada === 1
+    const texto = baixado
+      ? `Este item do inbound #${cand.numero_inbound} já foi baixado (${cand.qtd_baixada} un).\n\n` +
+        `Vou só vinculá-lo a "${produtoOlistSelecionado.nome}". Nada é lançado na Olist e nada é segurado.`
+      : `Vincular o item do inbound #${cand.numero_inbound} ("${cand.titulo}") a "${produtoOlistSelecionado.nome}"?\n\n` +
+        `Esta NF passa a SEGURAR ${cand.restante_full} un pro FULL (não sobem na Olist). Nada é lançado na Olist agora.`
+    if (!window.confirm(texto)) return
     setVinculandoCandidato(true)
     try {
       const res = await fetch(
@@ -604,13 +600,14 @@ function App() {
             olist_produto_id: produtoOlistSelecionado.id,
             olist_sku: produtoOlistSelecionado.sku,
             olist_nome: produtoOlistSelecionado.nome,
-            olist_preco: produtoOlistSelecionado.preco
+            olist_preco: produtoOlistSelecionado.preco,
+            quantidade_transferir: 0
           })
         }
       )
       if (!res.ok) {
-        const e = await res.json()
-        alert('❌ Erro ao vincular ao inbound: ' + (e.erro || 'desconhecido'))
+        const e = await res.json().catch(() => ({}))
+        alert(e.incerto ? AVISO_INCERTO : '❌ Erro ao vincular ao inbound: ' + mensagemErro(e))
         return
       }
       // Recalcula a reserva (agora casa por produto_id)
@@ -1260,6 +1257,74 @@ function App() {
     }
   }
 
+  // Sobe a NF na Olist mandando o número que o confirm mostrou (quantidade_olist_esperada): o servidor
+  // recusa se chegou a outro. Trata os 409: incerto (só avisa, sem repetir), NF já enviada (reenvio
+  // só com confirm explícito) e parte enviada (pergunta a qtd dos pendentes, inteira, e confirma).
+  // esperadoDe(q) = o que vai para a Olist com q un da NF; texto(n) descreve esse número.
+  const enviarNFOlist = async (
+    corpo: Record<string, unknown> & { quantidade: number },
+    esperadoDe: (q: number) => number,
+    texto: (n: number) => string,
+  ): Promise<any | null> => {
+    let atual: Record<string, unknown> = { ...corpo, quantidade_olist_esperada: esperadoDe(corpo.quantidade) }
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
+      const r = await fetch(API_BASE + '/api/olist/atualizar-estoque', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(atual),
+      })
+      let d: any = {}
+      try { d = await r.json() } catch { /* corpo vazio */ }
+      if (r.ok && d.sucesso) return d
+      const msg = mensagemErro(d, 'desconhecido')
+      if (r.status === 409 && d.incerto) { alert(`${AVISO_INCERTO}\n\n${msg}`); return null }
+      if (r.status === 409 && d.mudou) { alert('⚠️ ' + msg); return null }
+      const pendentes: number[] = Array.isArray(d.pendentes) ? d.pendentes : []
+      if (tentativa === 0 && r.status === 409 && pendentes.length > 0) {
+        const bruto = window.prompt(
+          `${msg}\n\nJá enviados: ${(d.ja_enviados || []).length} item(ns) · Pendentes: ${pendentes.length}.\n\n` +
+          'Quantas unidades dos itens PENDENTES você conferiu? (número inteiro)', '')
+        if (bruto === null) return null
+        const q = inteiroNaoNegativo(bruto)
+        if (q === null) { alert('❌ Quantidade inválida: use um número inteiro de unidades, sem fração.'); return null }
+        const esp = esperadoDe(q)
+        if (!window.confirm(`Enviar só os itens pendentes?\n\nQuantidade conferida: ${q} un\n→ ${texto(esp)}\n\nConfirma?`)) return null
+        atual = { ...atual, quantidade: q, somente_pendentes: true, quantidade_olist_esperada: esp }
+        continue
+      }
+      if (tentativa === 0 && r.status === 409 && pendentes.length === 0 && msg.includes('já foi enviada')) {
+        if (!window.confirm(`${msg}\n\nReenviar lança DE NOVO na Olist: ${texto(atual.quantidade_olist_esperada as number)}.\n\nTem certeza?`)) return null
+        atual = { ...atual, forcar: true }
+        continue
+      }
+      alert('⚠️ Produto vinculado, mas falha ao atualizar estoque: ' + msg)
+      return null
+    }
+    return null
+  }
+
+  // Subida que ficou sem resposta da Olist: o operador confere o saldo lá e diz se entrou.
+  // Nada é lançado na Olist aqui.
+  const resolverSubidaIncerta = async (item: ItemNota, foi: boolean) => {
+    const efeito = foi
+      ? 'Vou registrar que ENTROU na Olist: o item fica como subido e nada é lançado de novo.'
+      : 'Vou registrar que NÃO entrou: o item volta a pendente e você poderá subir de novo.'
+    // O número em dúvida é o que foi pedido à Olist (NF − FULL, ou o total do balanço), não o da NF.
+    const p = item.envio_olist_incerto
+    const pedido = p?.quantidade == null ? 'quantidade não registrada: confira o histórico do produto na Olist'
+      : p.tipo === 'B' ? `balanço: o saldo vira ${p.quantidade} un` : `entrada de ${p.quantidade} un`
+    const grupo = (p?.ids?.length || 0) > 1 ? `\nVale para os ${p!.ids!.length} itens enviados juntos.` : ''
+    if (!window.confirm(`"${item.descricao}"\n\nSubida sem resposta da Olist:\n• ${pedido}${item.olist_sku ? ` em ${item.olist_sku}` : ''}${grupo}\n\n${efeito}\n\nConfirma?`)) return
+    try {
+      const r = await fetch(`${API_BASE}/api/olist/atualizar-estoque/resolver-incerto`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item_id: item.id, foi }),
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) { alert('❌ ' + mensagemErro(d)); return }
+      await recarregarAposSubida()
+    } catch (err) {
+      alert('❌ Erro: ' + err)
+    }
+  }
+
   const handleVincular = async () => {
     if (!produtoOlistSelecionado.sku || !produtoSelecionado) {
       alert('❌ Selecione um anúncio da Olist primeiro!')
@@ -1280,6 +1345,7 @@ function App() {
     // em algum inbound ativo (que ainda não deu baixa). Se estiver, segura
     // essa quantidade — sobe na Olist só o restante.
     let reservaFull = 0
+    let reservaBruta = 0
     let reservaInfo = ''
     try {
       const params = new URLSearchParams({
@@ -1292,6 +1358,7 @@ function App() {
       if (restaurarFull) {
         reservaFull += (dataR.reduzidos || []).reduce((t: number, r: any) => t + Math.max(0, Math.round((r.original || 0) - (r.atual || 0))), 0)
       }
+      reservaBruta = reservaFull
       reservaFull = Math.min(reservaFull, qtdNF)
       if (reservaFull > 0) {
         const inbs = (dataR.detalhes || []).map((d: any) => `#${d.numero_inbound}`).join(', ')
@@ -1337,26 +1404,17 @@ function App() {
       // 2. Atualizar estoque na Olist (ENTRADA da quantidade da NF)
       // Em subida em massa, envia todos os IDs do grupo para marcar todos como subidos
       const idsMassa = (produtoSelecionado as any).ids_massa as number[] | undefined
-      const resEst = await fetch(API_BASE + '/api/olist/atualizar-estoque', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          item_id: itemId,
-          item_ids: idsMassa && idsMassa.length > 1 ? idsMassa : undefined,
-          quantidade: qtdNF,
-          tipo: 'E',
-          restaurar_full_item_ids: restaurarFull ? fullReduzidos.map((r) => r.item_id) : undefined
-        })
-      })
-
-      const dataEst = await resEst.json()
-      if (resEst.ok && dataEst.sucesso) {
+      const dataEst = await enviarNFOlist({
+        item_id: itemId,
+        item_ids: idsMassa && idsMassa.length > 1 ? idsMassa : undefined,
+        quantidade: qtdNF,
+        tipo: 'E',
+        restaurar_full_item_ids: restaurarFull ? fullReduzidos.map((r) => r.item_id) : undefined
+      }, (q) => Math.max(0, q - Math.min(reservaBruta, q)), (n) => `vai subir ${n} un`)
+      if (dataEst) {
         alert(`✅ Sucesso!\n\n${dataEst.mensagem || 'Produto vinculado e estoque atualizado na Olist.'}`)
-        await recarregarAposSubida()
-        return
-      } else {
-        alert('⚠️ Produto vinculado, mas falha ao atualizar estoque: ' + (dataEst.error || 'desconhecido'))
       }
+      await recarregarAposSubida()
     } catch (err) {
       alert('❌ Erro: ' + err)
     }
@@ -1398,9 +1456,9 @@ function App() {
       alert('❌ Erro: item sem identificador. Volte e selecione o produto novamente.')
       return
     }
-    const real = Math.round(Number(estoqueRealNF))
-    if (estoqueRealNF.trim() === '' || isNaN(real) || real < 0) {
-      alert('❌ Informe o estoque REAL atual (número válido, 0 ou mais).')
+    const real = inteiroNaoNegativo(estoqueRealNF)
+    if (real === null) {
+      alert('❌ Informe o estoque REAL atual como número inteiro de unidades (0 ou mais, sem fração).')
       return
     }
 
@@ -1448,27 +1506,19 @@ function App() {
 
       // 2. Balanço: escreve (real + NF) como valor ABSOLUTO na Olist
       const idsMassa = (produtoSelecionado as any).ids_massa as number[] | undefined
-      const resEst = await fetch(API_BASE + '/api/olist/atualizar-estoque', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          item_id: itemId,
-          item_ids: idsMassa && idsMassa.length > 1 ? idsMassa : undefined,
-          quantidade: qtdNF,
-          estoque_real: real,
-          restaurar_full_item_ids: restaurarFull ? fullReduzidos.map((r) => r.item_id) : undefined
-        })
-      })
-      const dataEst = await resEst.json()
-      if (resEst.ok && dataEst.sucesso) {
+      const dataEst = await enviarNFOlist({
+        item_id: itemId,
+        item_ids: idsMassa && idsMassa.length > 1 ? idsMassa : undefined,
+        quantidade: qtdNF,
+        estoque_real: real,
+        restaurar_full_item_ids: restaurarFull ? fullReduzidos.map((r) => r.item_id) : undefined
+      }, (q) => real + Math.max(0, q - Math.min(reservaEfetiva, q)), (n) => `a Olist vira ${n} un (balanço)`)
+      if (dataEst) {
         alert(`✅ Balanço realizado!\n\n${dataEst.mensagem || ''}`)
         setBalanceandoNF(false)
         setEstoqueRealNF('')
-        await recarregarAposSubida()
-        return
-      } else {
-        alert('⚠️ Produto vinculado, mas falha no balanço: ' + (dataEst.error || 'desconhecido'))
       }
+      await recarregarAposSubida()
     } catch (err) {
       alert('❌ Erro: ' + err)
     }
@@ -1661,6 +1711,7 @@ function App() {
         { key: 'devolucoes', label: 'Devoluções', icon: 'sync', active: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
         { key: 'notas', label: 'Entrada de Produtos', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
         { key: 'full-sep', label: 'Separação FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
+        { key: 'lista-compra', label: 'Lista de Compra', icon: 'cart', active: pagina === 'lista-compra', onClick: () => setPagina('lista-compra') },
         { key: 'sem-promo', label: 'Sem Promoção ML', icon: 'megaphone', badge: totalSemPromo, active: pagina === 'sem-promocao-ml', onClick: () => setPagina('sem-promocao-ml') },
       ],
     },
@@ -1705,6 +1756,11 @@ function App() {
   // Central de Devoluções: página própria em tela cheia, aberta pelo Hub.
   if (pagina === 'central-devolucoes') {
     return <CentralDevolucoes onVoltar={voltarAoHub} />
+  }
+
+  // Lista de Compra: tela cheia na linguagem do Hub, fora da casca (menu escuro + barra de topo).
+  if (pagina === 'lista-compra') {
+    return <ListaCompraNova onVoltar={voltarAoHub} />
   }
 
   // O painel da Shopee é outro: gira em torno da saúde da conta, não do
@@ -2450,7 +2506,19 @@ function App() {
                                             Cód: {item.codigo_produto}{conferido ? ` · Recebido: ${Math.round(item.quantidade_confirmada as number)}` : ''}
                                           </div>
                                           <div style={{ marginTop: 4 }}>
-                                            {subido
+                                            {item.envio_olist_estado === 'incerto'
+                                              ? (
+                                                <div role="status" style={{ background: '#fff8e1', border: '1px solid #ffb300', color: '#8d6e00', fontSize: '0.75rem', fontWeight: 700, padding: '0.35rem 0.6rem', borderRadius: 6 }}>
+                                                  ⚠️ Subida sem resposta da Olist — confira o saldo lá antes de repetir
+                                                  <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.3rem' }}>
+                                                    <button type="button" onClick={() => resolverSubidaIncerta(item, true)} style={{ padding: '0.2rem 0.55rem', background: '#fff', color: '#2e7d32', border: '1px solid #2e7d32', borderRadius: 5, fontWeight: 700, fontSize: '0.72rem', cursor: 'pointer' }}>Já entrou</button>
+                                                    <button type="button" onClick={() => resolverSubidaIncerta(item, false)} style={{ padding: '0.2rem 0.55rem', background: '#fff', color: '#c62828', border: '1px solid #c62828', borderRadius: 5, fontWeight: 700, fontSize: '0.72rem', cursor: 'pointer' }}>Não entrou</button>
+                                                  </div>
+                                                </div>
+                                              )
+                                            : item.envio_olist_estado === 'enviando'
+                                              ? <span style={{ background: '#e3f2fd', color: '#1565c0', fontSize: '0.7rem', fontWeight: 700, padding: '0.15rem 0.5rem', borderRadius: 999 }}>Subindo na Olist…</span>
+                                            : subido
                                               ? <span style={{ background: '#e8f5e9', color: '#2e7d32', fontSize: '0.7rem', fontWeight: 700, padding: '0.15rem 0.5rem', borderRadius: 999 }}>✅ Subido na Olist</span>
                                               : conferido
                                                 ? <span style={{ background: '#e3f2fd', color: '#1565c0', fontSize: '0.7rem', fontWeight: 700, padding: '0.15rem 0.5rem', borderRadius: 999 }}>🔄 Conferido</span>
@@ -2951,15 +3019,6 @@ function App() {
       'Painel Mercado Livre',
       'Acompanhe anuncios, estoque, imagens, precificacao e dimensoes.',
       <AnunciosMercadoLivre onVoltar={voltarParaInicial} />
-    )
-  }
-
-  // ===== PÁGINA DE LISTA DE COMPRA =====
-  if (pagina === 'lista-compra') {
-    return renderComShell(
-      'Lista de Compra',
-      'Prioridade de compra pela curva ABC do ML cruzada com estoque e velocidade de venda.',
-      <ListaCompra />
     )
   }
 
@@ -3663,6 +3722,11 @@ function App() {
                         )}
                       </div>
                     </div>
+                    {c.baixa_aplicada === 2 ? (
+                      <span style={{ color: '#8d6e00', fontWeight: 700, fontSize: '0.8rem', maxWidth: 180 }}>
+                        ⚠️ Baixa em andamento ou sem resposta — resolva no inbound #{c.numero_inbound}
+                      </span>
+                    ) : c.baixa_aplicada === 1 && c.ja_vinculado ? null : (
                     <button
                       onClick={() => confirmarCandidatoInbound(c)}
                       disabled={vinculandoCandidato}
@@ -3678,6 +3742,7 @@ function App() {
                         : c.baixa_aplicada === 1 ? 'É esse (já baixado)'
                         : `É esse — segurar ${c.restante_full}`}
                     </button>
+                    )}
                   </div>
                 ))}
                 <p style={{ color: '#999', fontSize: '0.75rem', margin: '0.5rem 0 0 0' }}>
@@ -3760,8 +3825,9 @@ function App() {
                   const qtdNF = Math.round(produtoSelecionado.quantidade_nf)
                   const reserva = Math.min(reservaEfetiva, qtdNF)
                   const qtdSubir = Math.max(0, qtdNF - reserva)
-                  const novoTotal = estoqueRealNF.trim() !== '' && !isNaN(Number(estoqueRealNF))
-                    ? Math.round(Number(estoqueRealNF)) + qtdSubir
+                  const realDigitado = inteiroNaoNegativo(estoqueRealNF)
+                  const novoTotal = realDigitado !== null
+                    ? realDigitado + qtdSubir
                     : null
                   return (
                     <>

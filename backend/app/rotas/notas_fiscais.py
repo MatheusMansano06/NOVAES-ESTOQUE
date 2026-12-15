@@ -33,6 +33,8 @@ from app.rotas.comum import (
     UPLOAD_DIR,
     _quantidade_planejada_full,
     _registrar_log_operacao,
+    estado_envio_nf,
+    ler_json,
 )
 
 
@@ -61,7 +63,18 @@ def serialize_item(item):
         "vinculado_em": item.vinculado_em.isoformat() if item.vinculado_em else None,
         "estoque_olist_atualizado_em": item.estoque_olist_atualizado_em.isoformat() if item.estoque_olist_atualizado_em else None,
         "quantidade_olist_enviada": float(item.quantidade_olist_enviada or 0),
+        # Subida em voo ou sem resposta da Olist: None | 'enviando' | 'incerto' (o operador resolve).
+        "envio_olist_estado": estado_envio_nf(item),
+        "envio_olist_incerto": _envio_incerto(item),
     }
+
+
+def _envio_incerto(item):
+    """O que foi pedido à Olist na subida incerta (para o confirm "Já foi na Olist" / "Não foi")."""
+    if estado_envio_nf(item) != "incerto":
+        return None
+    d = ler_json(item.envio_olist_pendente, {})
+    return {k: d.get(k) for k in ("produto_id", "tipo", "quantidade", "iniciado_em", "ids")}
 
 
 def serialize_nota(nf):

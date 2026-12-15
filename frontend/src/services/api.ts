@@ -51,6 +51,36 @@ export function clearOperadorSessao() {
   localStorage.removeItem(OPERADOR_SESSION_KEY)
 }
 
+// Bloqueio de origem (sem PIN): o backend recusa escrita em /api/* sem `X-NVS: 1`.
+const LEITURA = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function ehNossaApi(url: string): boolean {
+  const u = new URL(url, window.location.href)
+  const origens = [window.location.origin, new URL(API_ORIGIN, window.location.href).origin]
+  return u.pathname.startsWith('/api/') && origens.includes(u.origin)
+}
+
+api.interceptors.request.use((config) => {
+  if (!LEITURA.has((config.method || 'get').toUpperCase())) config.headers['X-NVS'] = '1'
+  return config
+})
+
+// Todo fetch do app leva o cookie de sessão (em dev a API está em outra porta), o X-NVS na escrita
+// e avisa em 401. Instalado no import, antes do 1º render: efeito de filho roda antes do efeito do App.
+const fetchOriginal = window.fetch.bind(window)
+window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const metodo = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+  if (!LEITURA.has(metodo) && ehNossaApi(url)) {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    headers.set('X-NVS', '1')
+    init = { ...init, headers }
+  }
+  const res = await fetchOriginal(input, { credentials: 'include', ...(init || {}) })
+  avisarSeSessaoExpirou(res.status, url)
+  return res
+}) as typeof window.fetch
+
 api.interceptors.response.use(undefined, (erro) => {
   avisarSeSessaoExpirou(erro?.response?.status, `${API_BASE_URL}${erro?.config?.url ?? ''}`)
   return Promise.reject(erro)

@@ -78,3 +78,12 @@ def test_chave_certa_le(chave):
 
 def test_chave_nao_permite_alterar(chave):
     assert TestClient(app).post(ROTA, headers={"x-chave-agentes": CHAVE}).status_code in (401, 405)
+
+
+def test_quarentena_que_ja_subiu_para_a_olist_nao_conta_de_novo(db):
+    _nf(db, "NF1", "X", 1, [
+        dict(olist_sku="A", quantidade_nf=10, preco_unitario=2, status=StatusEstoque.QUARENTENA,
+             estoque_olist_atualizado_em=datetime(2026, 10, 2)),
+        dict(olist_sku="A", quantidade_nf=4, preco_unitario=2, status=StatusEstoque.QUARENTENA),
+    ])
+    assert agentes.compras_por_sku(db)["skus"]["A"]["em_conferencia"] == 4.0

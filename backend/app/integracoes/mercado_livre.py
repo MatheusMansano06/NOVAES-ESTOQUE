@@ -2289,12 +2289,16 @@ class MLIntegration:
 
     def atualizar_quantidade(self, item_id: str, quantidade: int) -> Dict:
         """Altera o estoque (available_quantity) do anúncio no ML (PUT /items)."""
+        # Inteiro de verdade: int(3.7) viraria 3 calado (auditoria: fração é recusada, nunca arredondada).
         try:
-            quantidade = int(quantidade)
+            numero = float(quantidade)
         except (TypeError, ValueError):
-            return {"erro": "Quantidade inválida"}
-        if quantidade < 0:
-            return {"erro": "Quantidade não pode ser negativa"}
+            numero = None
+        if isinstance(quantidade, bool) or numero is None or not numero.is_integer():
+            return {"erro": "Quantidade inválida: use um número inteiro de unidades.", "status_code": 400}
+        if numero < 0:
+            return {"erro": "Quantidade não pode ser negativa", "status_code": 400}
+        quantidade = int(numero)
 
         body = self._get(f"/items/{item_id}", {"attributes": "id,available_quantity,status,catalog_listing,logistic_type,shipping"})
         if not body:
@@ -2627,16 +2631,52 @@ class MLIntegration:
             "avisos": avisos,
         }
 
-    def duplicar_anuncio(self, item_id: str, category_id: str = None, novo_titulo: str = None) -> Dict:
+    @staticmethod
+    def _estoque_do_corpo(body: Dict) -> Dict:
+        """Estoque com que a cópia vai nascer: total e por variação (o confirm mostra isto)."""
+        variacoes = [{"combinacao": " / ".join(str(a.get("value_name") or "") for a in (v.get("attribute_combinations") or [])),
+                      "quantidade": int(v.get("available_quantity") or 0)} for v in (body.get("variations") or [])]
+        total = sum(v["quantidade"] for v in variacoes) if variacoes else int(body.get("available_quantity") or 0)
+        return {"estoque": total, "variacoes": variacoes}
+
+    def previa_duplicar(self, item_id: str) -> Dict:
+        """SOMENTE LEITURA: o estoque que a duplicação vai copiar (lido agora do anúncio de origem)."""
+        src = self._get(f"/items/{item_id}")
+        if not src or (isinstance(src, dict) and src.get("erro")):
+            return {"erro": "Anúncio de origem não encontrado", "status_code": 404}
+        return {"item_id": item_id, **self._estoque_do_corpo(self._corpo_duplicado(src))}
+
+    def duplicar_anuncio(self, item_id: str, category_id: str = None, novo_titulo: str = None,
+                         estoque_esperado=None) -> Dict:
         """Duplica um anúncio criando um NOVO item no ML, já PAUSADO.
         - category_id: se informado, cria na categoria nova (duplicar em outra categoria).
         - Copia título, preço, atributos (menos códigos universais), fotos (por URL),
           frete, garantia, variações (best-effort) e descrição.
+        - estoque_esperado: o estoque que o operador viu no confirm; se a cópia fosse nascer com
+          outro número, recusa (409) sem criar nada.
         Recriar anúncio é validado por categoria pelo ML; erros são repassados."""
         src = self._get(f"/items/{item_id}")
         if not src or (isinstance(src, dict) and src.get("erro")):
             return {"erro": "Anúncio de origem não encontrado"}
+        body = self._corpo_duplicado(src, category_id, novo_titulo)
+        if estoque_esperado is not None:
+            estoque = self._estoque_do_corpo(body)["estoque"]
+            try:
+                bate = float(estoque_esperado) == estoque
+            except (TypeError, ValueError):
+                bate = False
+            if not bate:
+                return {"erro": f"O estoque do anúncio mudou: a cópia nasceria com {estoque} un, não {estoque_esperado}. "
+                                "Confira e duplique de novo.", "estoque": estoque, "status_code": 409}
 
+        novo = self._request_json("POST", "/items", body)
+        if not novo or (isinstance(novo, dict) and novo.get("erro")):
+            cause = novo.get("erro") if isinstance(novo, dict) else None
+            return {"erro": cause or "Falha ao criar o anúncio duplicado no Mercado Livre"}
+        return self._pos_duplicar(item_id, novo, body)
+
+    def _corpo_duplicado(self, src: Dict, category_id: str = None, novo_titulo: str = None) -> Dict:
+        """Corpo do POST /items da cópia (o mesmo para a prévia e para a duplicação)."""
         # Fotos: re-referencia pela URL (o ML baixa de novo)
         pictures = []
         for p in (src.get("pictures") or []):
@@ -2701,11 +2741,10 @@ class MLIntegration:
             body.pop("price", None)  # com variação o preço vai na variação
         else:
             body["available_quantity"] = max(1, int(src.get("available_quantity") or 1))
+        return body
 
-        novo = self._request_json("POST", "/items", body)
-        if not novo or (isinstance(novo, dict) and novo.get("erro")):
-            cause = novo.get("erro") if isinstance(novo, dict) else None
-            return {"erro": cause or "Falha ao criar o anúncio duplicado no Mercado Livre"}
+    def _pos_duplicar(self, item_id: str, novo: Dict, body: Dict) -> Dict:
+        """Depois do POST: pausa a cópia, copia a descrição e sincroniza."""
         novo_id = novo.get("id")
         if not novo_id:
             return {"erro": "O Mercado Livre não retornou o ID do novo anúncio"}

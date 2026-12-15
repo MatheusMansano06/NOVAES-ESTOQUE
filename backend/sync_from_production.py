@@ -23,7 +23,7 @@ def entrar():
     pin = os.getenv("MASTER_PIN") or getpass.getpass("PIN master da produção: ")
     req = urllib.request.Request(BASE_URL + "/api/sessao/entrar", method="POST",
                                  data=json.dumps({"master": True, "pin": pin}).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "X-NVS": "1"})
     _cliente.open(req, timeout=30)
 
 

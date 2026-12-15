@@ -35,7 +35,21 @@ export interface Lancamento {
   ok?: boolean;
   erro?: string;
   sku_olist?: string;
+  quantidade?: number;
   pela_olist?: boolean; // entrada feita pelo "devolver produtos" da Olist
+  incerto?: string;     // movimento (pid:deposito:tipo) que ficou sem resposta da Olist
+  incerto_em?: string;  // marcador da tentativa: a resposta foi/não foi volta com ele
+  incerto_mov?: Movimento; // o que está em dúvida de verdade (o componente do kit, não o kit)
+}
+
+/** Um movimento que a Central posta na Olist (kit já aberto em componentes). */
+export interface Movimento {
+  chave?: string;
+  produto_id: number;
+  sku: string;
+  quantidade: number;
+  deposito: "vendavel" | "avaria";
+  tipo: "E" | "S";
 }
 
 export interface Conferencia {

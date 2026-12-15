@@ -8,10 +8,11 @@ import json
 import asyncio
 import functools
 import inspect
-from datetime import datetime
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 import unicodedata
-from app.models import EmbaleFU, Operador, LogOperacao
+from sqlalchemy import func
+from app.models import EmbaleFU, ItemEmbaleFU, Operador, LogOperacao
 
 
 def Route(path: str, endpoint, **kwargs) -> _Route:
@@ -46,6 +47,10 @@ def _garantir_colunas_sqlite():
             if "quantidade_olist_enviada" not in colunas:
                 conn.exec_driver_sql("ALTER TABLE itens_estoque ADD COLUMN quantidade_olist_enviada FLOAT")
                 print("[DB] Coluna itens_estoque.quantidade_olist_enviada criada")
+            for nome, tipo in (("envio_olist_estado", "VARCHAR(20)"), ("envio_olist_pendente", "TEXT")):
+                if nome not in colunas:
+                    conn.exec_driver_sql(f"ALTER TABLE itens_estoque ADD COLUMN {nome} {tipo}")
+                    print(f"[DB] Coluna itens_estoque.{nome} criada")
 
             # Frete pago na compra (cálculo de margem)
             colunas_nf = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(notas_fiscais)").fetchall()}
@@ -65,9 +70,11 @@ def _garantir_colunas_sqlite():
                 ("nao_enviar", "INTEGER DEFAULT 0"),
                 ("data_nao_enviar", "DATETIME"),
                 ("olist_imagem", "TEXT"),
+                ("operacao_pendente", "TEXT"),
+                ("componentes_feitos", "TEXT"),
             ]
             for nome, tipo in migracoes_embale:
-                if nome in {"foi_balanceado", "saldo_disponivel", "data_balanceamento", "em_espera", "data_em_espera", "nao_enviar", "data_nao_enviar", "olist_imagem"} and nome not in colunas_embale:
+                if nome != "revisao_salva_em" and nome not in colunas_embale:
                     conn.exec_driver_sql(f"ALTER TABLE itens_embale_fu ADD COLUMN {nome} {tipo}")
                     print(f"[DB] Coluna itens_embale_fu.{nome} criada")
 
@@ -245,8 +252,10 @@ def _calcular_reserva_inbound(db, olist_produto_id, olist_sku, disponivel=None,
         for it in emb.itens:
             if restante is not None and restante <= 0:
                 break
-            if it.baixa_aplicada == 1:
-                continue  # já deu baixa -> não aplica a regra
+            if (it.nao_enviar or 0) == 1:
+                continue  # item marcado como não enviar não segura estoque
+            if (it.baixa_aplicada or 0) != 0:
+                continue  # já deu baixa (1) ou está baixando (2) -> não aplica a regra
 
             casa = False
             if pid and it.olist_produto_id and str(it.olist_produto_id) == pid:
@@ -269,8 +278,32 @@ def _calcular_reserva_inbound(db, olist_produto_id, olist_sku, disponivel=None,
             if segurar <= 0:
                 continue
 
-            reserva_total += segurar
             completo = (ja_segurado + segurar) >= quantidade_planejada
+            if aplicar:
+                # UPDATE condicional (auditoria E): só segura se o item continua sem baixa e com o
+                # mesmo segurado que li. Uma baixa em voo (2) ou que já levou o item não é sobrescrita.
+                campos = {"quantidade_baixada": ja_segurado + segurar, "data_baixa": agora or datetime.utcnow(),
+                          "validado": 1, "validacao_mensagem": None}
+                if completo:
+                    campos["baixa_aplicada"] = 1
+                if pid and not it.olist_produto_id:
+                    campos["olist_produto_id"] = pid
+                if olist_sku and not it.olist_sku:
+                    campos["olist_sku"] = olist_sku
+                # Marca o item do inbound como VINCULADO (subir estoque pela NF
+                # também liga o anúncio aqui — senão aparecia "Sem vínculo").
+                if olist_nome and not it.olist_nome:
+                    campos["olist_nome"] = olist_nome
+                n = (db.query(ItemEmbaleFU)
+                     .filter(ItemEmbaleFU.id == it.id,
+                             func.coalesce(ItemEmbaleFU.baixa_aplicada, 0) == 0,
+                             func.coalesce(ItemEmbaleFU.nao_enviar, 0) == 0,
+                             func.coalesce(ItemEmbaleFU.quantidade_baixada, 0) == float(ja_segurado))
+                     .update(campos, synchronize_session=False))
+                if n != 1:
+                    continue  # o item mudou no meio: não segura (a baixa dele tira da Olist o que for dela)
+
+            reserva_total += segurar
             detalhes.append({
                 "inbound_id": emb.id,
                 "numero_inbound": emb.numero_inbound,
@@ -279,31 +312,33 @@ def _calcular_reserva_inbound(db, olist_produto_id, olist_sku, disponivel=None,
                 "titulo": it.titulo_anuncio,
                 "sku": it.sku_inbound,
                 "segurar": segurar,
+                "segurado_antes": float(ja_segurado),
                 "full_total": quantidade_planejada,
                 "completo": completo,
             })
-
-            if aplicar:
-                it.quantidade_baixada = ja_segurado + segurar
-                it.data_baixa = agora or datetime.utcnow()
-                if completo:
-                    it.baixa_aplicada = 1
-                if pid and not it.olist_produto_id:
-                    it.olist_produto_id = pid
-                if olist_sku and not it.olist_sku:
-                    it.olist_sku = olist_sku
-                # Marca o item do inbound como VINCULADO (subir estoque pela NF
-                # também liga o anúncio aqui — senão aparecia "Sem vínculo").
-                if olist_nome and not it.olist_nome:
-                    it.olist_nome = olist_nome
-                it.validado = 1
-                it.validacao_mensagem = None
-                db.add(it)
 
             if restante is not None:
                 restante -= segurar
 
     return reserva_total, detalhes
+
+
+def _desfazer_reserva_inbound(db, detalhes) -> list:
+    """Devolve o que a subida da NF segurou (a Olist não recebeu). Condicional: só se o item continua
+    exatamente como a NF deixou. Devolve os item_id que não deu para devolver (já mexidos por outra ação).
+    NÃO commita."""
+    presos = []
+    for d in detalhes or []:
+        de = float(d.get("segurado_antes") or 0)
+        para = de + float(d.get("segurar") or 0)
+        n = (db.query(ItemEmbaleFU)
+             .filter(ItemEmbaleFU.id == d["item_id"],
+                     func.coalesce(ItemEmbaleFU.baixa_aplicada, 0) == (1 if d.get("completo") else 0),
+                     func.coalesce(ItemEmbaleFU.quantidade_baixada, 0) == para)
+             .update({"quantidade_baixada": de or None, "baixa_aplicada": 0}, synchronize_session=False))
+        if n != 1:
+            presos.append(d["item_id"])
+    return presos
 
 
 def _itens_full_reduzidos(db, olist_produto_id, olist_sku):
@@ -317,7 +352,7 @@ def _itens_full_reduzidos(db, olist_produto_id, olist_sku):
     saida = []
     for emb in db.query(EmbaleFU).filter(EmbaleFU.status != "encerrado").all():
         for it in emb.itens:
-            if it.baixa_aplicada == 1 or (it.nao_enviar or 0) == 1:
+            if (it.baixa_aplicada or 0) != 0 or (it.nao_enviar or 0) == 1:
                 continue
             casa = (pid and it.olist_produto_id and str(it.olist_produto_id) == pid) or \
                    (sku and it.sku_inbound and it.sku_inbound.strip().lower() == sku)
@@ -330,6 +365,56 @@ def _itens_full_reduzidos(db, olist_produto_id, olist_sku):
                               "nome_inbound": emb.nome_embalde, "item_id": it.id,
                               "titulo": it.titulo_anuncio, "original": original, "atual": atual})
     return saida
+
+
+# ===== Escrita na Olist em voo (item reservado: inbound baixa_aplicada=2, NF 'enviando') =====
+# Se o processo morre ou a Olist não responde no meio, nunca se solta sozinho (poderia lançar em
+# dobro): depois do prazo, sem requisição viva neste processo, o item vira "incerto" e o operador
+# diz se entrou ou não na Olist.
+PRAZO_EM_VOO = timedelta(minutes=2)
+PRAZO_MAX_VOO = timedelta(minutes=10)  # nem requisição viva segura o item por mais que isto
+EM_VOO: dict = {}  # (tipo, id) -> iniciado_em da escrita que ESTE processo está fazendo
+
+
+def situacao_voo(chave, operacao) -> str:
+    """'em_andamento' ou 'incerto' para uma escrita reservada; operacao = o JSON gravado na reserva."""
+    op = operacao or {}
+    if op.get("incerto"):
+        return "incerto"
+    try:
+        iniciado = datetime.fromisoformat(op["iniciado_em"])
+    except (KeyError, TypeError, ValueError):
+        return "incerto"  # reserva sem registro (versão antiga ou dado quebrado): não dá para saber
+    idade = datetime.utcnow() - iniciado
+    if EM_VOO.get(chave) == op["iniciado_em"] and idade < PRAZO_MAX_VOO:
+        return "em_andamento"
+    return "em_andamento" if idade < PRAZO_EM_VOO else "incerto"
+
+
+def resolucao_em_curso(operacao) -> bool:
+    """Outra tela reservou a resolução há pouco (resolvendo_em no JSON): espera ela terminar. Se ela
+    morreu no meio, depois do prazo a resolução fica livre de novo (nunca prende para sempre)."""
+    try:
+        return datetime.utcnow() - datetime.fromisoformat((operacao or {})["resolvendo_em"]) < PRAZO_EM_VOO
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def estado_envio_nf(item):
+    """Subida de NF reservada: None (nada pendente) | 'enviando' | 'incerto' (sem resposta da Olist)."""
+    if not getattr(item, "envio_olist_estado", None):
+        return None
+    if item.envio_olist_estado == "incerto":
+        return "incerto"
+    situacao = situacao_voo(("nf", item.id), ler_json(item.envio_olist_pendente, {}))
+    return "incerto" if situacao == "incerto" else "enviando"
+
+
+def ler_json(texto, padrao=None):
+    try:
+        return json.loads(texto) if texto else padrao
+    except (TypeError, ValueError):
+        return padrao
 
 
 def _quantidade_planejada_full(item) -> float:

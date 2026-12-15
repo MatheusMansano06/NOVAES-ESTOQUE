@@ -24,6 +24,7 @@ from app.central.financeiro import custos
 from app.central.mediacoes import servico as mediacoes
 from app.central.mercado_livre.sincronizar import sincronizar as sincronizar_ml
 from app.central.olist import servico as olist
+from app.central.olist import client as olist_client
 from app.central.operacao import servico as operacao
 from app.central import respostas_prontas
 from app.central import retirada_full
@@ -35,7 +36,8 @@ from app.central.tiktok.sincronizar import sincronizar as sincronizar_tiktok
 Base.metadata.create_all(engine)
 _COLUNAS_NOVAS = {"conferencias": (("chamado_resultado", "VARCHAR(20)"), ("chamado_valor_recuperado", "FLOAT"),
                                    ("chamado_resultado_em", "TIMESTAMP"), ("garantia", "BOOLEAN NOT NULL DEFAULT FALSE"),
-                                   ("garantia_em", "TIMESTAMP"))}
+                                   ("garantia_em", "TIMESTAMP"), ("estoque_lancando_em", "TIMESTAMP")),
+                 "retiradas_full": (("situacao", "VARCHAR(20)"), ("detalhe", "TEXT"))}
 with engine.begin() as _conn:
     for _tabela, _novas in _COLUNAS_NOVAS.items():
         _existentes = {c["name"] for c in inspect(_conn).get_columns(_tabela)}
@@ -60,8 +62,13 @@ def _rota(caminho: str, fn, metodo: str = "GET") -> Route:
     async def handler(request: Request) -> Response:
         try:
             dados = await fn(request)
+        except conferencia.LancamentoIncerto as e:
+            return _json({"detail": str(e), "erro": str(e), "incerto": True, "movimento": e.movimento,
+                          "marcador": e.marcador, "movimento_detalhe": e.detalhe}, 409)
         except conferencia.Travada as e:
-            return _json({"detail": str(e)}, 409)
+            return _json({"detail": str(e), "erro": str(e)}, 409)
+        except olist_client.OlistIncerto as e:
+            return _json({"erro": str(e), "incerto": True}, 409)
         except LookupError as e:
             return _json({"detail": str(e)}, 404)
         except ValueError as e:
@@ -177,8 +184,18 @@ async def conferencia_registrar(request: Request):
 
 async def conferencia_lancar_estoque(request: Request):
     """Clique do operador. via_olist: já fez o "devolver produtos" na Olist (estoque no Geral + NF)."""
-    via_olist = (await _corpo(request)).get("via_olist") is True
-    return await run_in_threadpool(conferencia.lancar_estoque, _id(request), via_olist)
+    corpo = await _corpo(request)
+    # incerto: "foi" | "nao_foi" — o operador conferiu na Olist o lançamento que ficou sem resposta.
+    # movimento + marcador: a tentativa a que o operador respondeu (vêm do 409 ou do estoque_resultado).
+    return await run_in_threadpool(conferencia.lancar_estoque, _id(request), corpo.get("via_olist") is True,
+                                   corpo.get("incerto"), corpo.get("movimento"), corpo.get("marcador"),
+                                   corpo.get("movimentos_esperados"))
+
+
+async def conferencia_previa_lancamento(request: Request):
+    """Só leitura: os movimentos (kit aberto em componentes) que o lançamento vai postar, para o confirm."""
+    q = request.query_params
+    return await run_in_threadpool(conferencia.previa_lancamento, _id(request), q.get("via_olist") == "1", q.get("incerto"))
 
 
 async def conferencia_chamado_manual(request: Request):
@@ -473,14 +490,15 @@ async def bi_refazer_mes(request: Request):
 
 async def full_identificar(request: Request):
     """Bipou etiqueta do Full: anúncio, SKU e produto na Olist."""
-    return await run_in_threadpool(retirada_full.identificar, request.path_params["codigo"])
+    return await run_in_threadpool(retirada_full.previa, request.path_params["codigo"])
 
 
 async def full_entrada(request: Request):
     """Clique do operador: entrada no depósito vendável da Olist do que voltou do Full."""
     corpo = await _corpo(request)
     operador = (request.headers.get("x-operator-name") or "").strip() or None
-    return await run_in_threadpool(retirada_full.dar_entrada, request.path_params["codigo"], corpo.get("quantidade"), operador)
+    return await run_in_threadpool(retirada_full.dar_entrada, request.path_params["codigo"], corpo.get("quantidade"), operador,
+                                   corpo.get("pecas_esperadas"))
 
 
 async def full_historico(request: Request):
@@ -510,6 +528,7 @@ rotas = [
     _rota("/conferencia/{codigo}", conferencia_buscar),
     _rota("/conferencia/{id:int}", conferencia_registrar, "POST"),
     _rota("/conferencia/{id:int}/lancar-estoque", conferencia_lancar_estoque, "POST"),
+    _rota("/conferencia/{id:int}/lancar-estoque", conferencia_previa_lancamento),
     _rota("/conferencia/{id:int}/chamado-manual", conferencia_chamado_manual, "POST"),
     _rota("/conferencia/{id:int}/chamado-manual/aberto", conferencia_chamado_aberto, "POST"),
     _rota("/conferencia/{id:int}/chamado-manual/resultado", conferencia_chamado_resultado, "POST"),

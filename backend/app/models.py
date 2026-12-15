@@ -55,6 +55,10 @@ class ItemEstoque(Base):
     estoque_olist_atualizado_em = Column(DateTime, nullable=True)  # Última atualização de estoque
 
     quantidade_olist_enviada = Column(Float, nullable=True)  # Quanto realmente entrou na Olist
+    # Subida em voo / sem resposta da Olist: 'enviando' | 'incerto' (None = nada pendente).
+    # envio_olist_pendente guarda o que foi pedido à Olist (JSON) para o operador resolver.
+    envio_olist_estado = Column(String(20), nullable=True)
+    envio_olist_pendente = Column(Text, nullable=True)
 
     nota_fiscal = relationship("NotaFiscal", back_populates="itens")
 
@@ -312,6 +316,12 @@ class ItemEmbaleFU(Base):
 
     # Foto do produto puxada da Olist (anexos), cacheada no item.
     olist_imagem = Column(Text, nullable=True)
+
+    # Escrita na Olist em andamento (baixa_aplicada=2): o que foi pedido e o que vale se entrou ou
+    # não (JSON). Se o processo morre ou a Olist não responde, o item fica "incerto" até o operador decidir.
+    operacao_pendente = Column(Text, nullable=True)
+    # Kit baixado pela metade: componentes que já desceram na Olist (JSON) — a nova tentativa pula.
+    componentes_feitos = Column(Text, nullable=True)
 
     criado_em = Column(DateTime, default=datetime.utcnow)
 

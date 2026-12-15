@@ -5,12 +5,15 @@ import json
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Float, Integer, String, select
+import httpx
+from sqlalchemy import Column, DateTime, Float, Integer, String, Text, select
 
 from database import SessionLocal
 from app.central.db import Base, Sessao
+from app.central.conferencia.servico import Travada
 from app.central.financeiro.custos import custo_do_sku
 from app.central.olist import servico as olist
+from app.central.olist.client import MSG_INCERTO, OlistIncerto, eh_incerto
 from app.integracoes.mercado_livre import ml
 from app.models import MercadoLivreItemCache
 
@@ -32,6 +35,10 @@ class RetiradaFull(Base):
     custo_unitario = Column(Float)
     operador = Column(String(120))
     criado_em = Column(DateTime, nullable=False, index=True)
+    # None = entrou tudo. "parcial" (kit pela metade) / "incerto" (Olist sem resposta): o bipe ficou
+    # registrado com o que já entrou, fora dos totais, para o operador conferir antes de bipar de novo.
+    situacao = Column(String(20))
+    detalhe = Column(Text)
 
 
 def _custo(sku: str) -> float | None:
@@ -78,28 +85,61 @@ def identificar(codigo: str) -> dict:
             "sku": sku, "produto_id": produto_id, "custo": _custo(sku)}
 
 
-def dar_entrada(codigo: str, quantidade, operador: str | None = None) -> dict:
+def previa(codigo: str) -> dict:
+    """Produto da etiqueta + o que entra na Olist POR UNIDADE (kit aberto em componentes), para o confirm."""
+    p = identificar(codigo)
+    return {**p, "pecas": [{"sku": sku, "produto_id": pid, "quantidade": qtd}
+                           for pid, sku, qtd in olist.pecas(p["produto_id"], p["sku"], 1)]}
+
+
+def _chaves(pecas) -> list | None:
+    try:
+        return sorted((str(p["produto_id"]), round(float(p["quantidade"]), 6)) for p in pecas)
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def dar_entrada(codigo: str, quantidade, operador: str | None = None, pecas_esperadas: list | None = None) -> dict:
     """Clique do operador. Kit entra por componente (a Olist não aceita lançamento em kit).
+    pecas_esperadas: produto e quantidade que o confirm mostrou; se o kit mudou no meio, não lança nada.
     Só registra na aba Retorno do Full se tudo entrou (kit pela metade já avisa pra lançar o resto à mão)."""
     if isinstance(quantidade, bool) or not isinstance(quantidade, int) or not 1 <= quantidade <= 999:
         raise ValueError("Quantidade deve ser um número inteiro entre 1 e 999.")
     p = identificar(codigo)
     deposito = olist.deposito_id("vendavel", "mercado_livre")
+    pecas = olist.pecas(p["produto_id"], p["sku"], quantidade)
+    if pecas_esperadas is not None and _chaves(pecas_esperadas) != _chaves(
+            [{"produto_id": pid, "quantidade": qtd} for pid, _, qtd in pecas]):
+        raise Travada("O que vai entrar na Olist mudou desde que você confirmou. Nada foi lançado: feche e bipe de novo.")
     feitos = []
-    for pid, sku, qtd in olist.pecas(p["produto_id"], p["sku"], quantidade):
+    for pid, sku, qtd in pecas:
         try:
             olist.movimentar(pid, deposito, "E", qtd, _custo(sku),
                              f"Retirada do Full: etiqueta {p['codigo']} (anúncio {p['item_id']})")
-        except RuntimeError as e:
-            # Kit com parte lançada: o operador precisa saber o que já entrou para não lançar de novo.
+        except (RuntimeError, httpx.HTTPError) as e:
+            # Kit com parte lançada ou Olist sem resposta: grava o bipe com o que já entrou antes de sair,
+            # para o operador saber e não lançar de novo.
             ja = ", ".join(f"{f['quantidade']:g}x {f['sku']}" for f in feitos)
-            raise RuntimeError(f"{e}" + (f" — já lançado na Olist: {ja}. Lance o resto à mão." if ja else ""))
+            incerto = eh_incerto(e)
+            if incerto or feitos:
+                detalhe = (f"Já lançado na Olist: {ja or 'nada'}."
+                           + (f" Sem resposta da Olist em {qtd:g}x {sku}: confira o saldo." if incerto else
+                              f" Falhou {qtd:g}x {sku}: lance o resto à mão."))
+                _registrar(p, quantidade, operador, "incerto" if incerto else "parcial", detalhe)
+            if incerto:
+                raise OlistIncerto(f"{MSG_INCERTO} {detalhe}") from e
+            raise RuntimeError(f"{e}" + (f" — já lançado na Olist: {ja}. Lance o resto à mão." if ja else "")) from e
         feitos.append({"sku": sku, "quantidade": qtd})
+    _registrar(p, quantidade, operador)
+    return {**p, "quantidade": quantidade, "lancados": feitos}
+
+
+def _registrar(p: dict, quantidade: int, operador: str | None, situacao: str | None = None,
+               detalhe: str | None = None) -> None:
     with Sessao.begin() as s:
         s.add(RetiradaFull(codigo=p["codigo"], item_id=p["item_id"], titulo=p["titulo"], thumbnail=p["thumbnail"],
                            sku=p["sku"], quantidade=quantidade, custo_unitario=p["custo"], operador=operador,
-                           criado_em=datetime.now(timezone.utc).replace(tzinfo=None)))
-    return {**p, "quantidade": quantidade, "lancados": feitos}
+                           criado_em=datetime.now(timezone.utc).replace(tzinfo=None), situacao=situacao, detalhe=detalhe))
 
 
 def historico(dias: int = 30, fatura: str | None = None) -> dict:
@@ -115,9 +155,11 @@ def historico(dias: int = 30, fatura: str | None = None) -> dict:
                            .order_by(RetiradaFull.criado_em.desc())).all()
         bipes = [{"codigo": r.codigo, "item_id": r.item_id, "titulo": r.titulo, "thumbnail": r.thumbnail, "sku": r.sku,
                   "quantidade": r.quantidade, "custo_unitario": r.custo_unitario, "operador": r.operador,
-                  "criado_em": r.criado_em} for r in linhas]
+                  "criado_em": r.criado_em, "situacao": r.situacao, "detalhe": r.detalhe} for r in linhas]
     produtos: dict = {}
     for b in bipes:  # mais recente primeiro: o primeiro de cada SKU é o último retorno
+        if b["situacao"]:
+            continue  # parcial/incerto: aparece no bipe a bipe, fora dos totais até o operador conferir
         p = produtos.setdefault(b["sku"], {"sku": b["sku"], "titulo": b["titulo"], "thumbnail": b["thumbnail"], "item_id": b["item_id"],
                                            "quantidade": 0, "bipes": 0, "valor": 0.0, "sem_custo": 0, "ultimo": b["criado_em"]})
         p["quantidade"] += b["quantidade"]
@@ -128,5 +170,5 @@ def historico(dias: int = 30, fatura: str | None = None) -> dict:
             p["valor"] = round(p["valor"] + b["custo_unitario"] * b["quantidade"], 2)
     lista = sorted(produtos.values(), key=lambda p: (-p["quantidade"], -p["valor"]))
     return {"inicio": ini.isoformat(), "fim": fim.isoformat(), "produtos": lista, "bipes": bipes[:200],
-            "total": {"quantidade": sum(p["quantidade"] for p in lista), "bipes": len(bipes),
+            "total": {"quantidade": sum(p["quantidade"] for p in lista), "bipes": sum(1 for b in bipes if not b["situacao"]),
                       "valor": round(sum(p["valor"] for p in lista), 2), "skus": len(lista)}}

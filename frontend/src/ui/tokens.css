@@ -1,0 +1,43 @@
+/* Tokens NVS — linguagem visual do Hub. Só variáveis; nada de seletor global de elemento. */
+:root {
+  --nvs-fundo: #f5f5f7;
+  --nvs-papel: #fbf9f4;
+  --nvs-papel-2: #f3efe6;
+  --nvs-superficie: #ffffff;
+  --nvs-azul: #0a5cff;
+  --nvs-azul-suave: rgba(10, 92, 255, 0.1);
+  --nvs-anel: 0 0 0 3px rgba(10, 92, 255, 0.35);
+  --nvs-texto: #1d1d1f;
+  --nvs-texto-2: #6e6e73;
+  --nvs-linha: rgba(29, 29, 31, 0.1);
+  --nvs-sucesso: #1a7f37;
+  --nvs-sucesso-bg: #e6f4ea;
+  --nvs-aviso: #8a5a00;
+  --nvs-aviso-bg: #fff3d6;
+  --nvs-erro: #b42318;
+  --nvs-erro-bg: #fde8e6;
+
+  --nvs-sombra-1: 0 1px 2px rgba(16, 32, 96, 0.06), 0 1px 1px rgba(16, 32, 96, 0.04);
+  --nvs-sombra-2: 0 1px 2px rgba(16, 32, 96, 0.06), 0 4px 12px -4px rgba(16, 32, 96, 0.12),
+    0 12px 28px -12px rgba(16, 32, 96, 0.16);
+  --nvs-sombra-3: 0 2px 4px rgba(16, 32, 96, 0.08), 0 12px 24px -8px rgba(16, 32, 96, 0.18),
+    0 28px 56px -20px rgba(16, 32, 96, 0.24);
+
+  --nvs-raio-s: 8px;
+  --nvs-raio-m: 12px;
+  --nvs-raio-g: 20px;
+  --nvs-raio-pilula: 999px;
+
+  --nvs-esp-1: 4px;
+  --nvs-esp-2: 8px;
+  --nvs-esp-3: 12px;
+  --nvs-esp-4: 16px;
+  --nvs-esp-5: 24px;
+  --nvs-esp-6: 32px;
+
+  --nvs-fonte: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', system-ui,
+    sans-serif;
+  --nvs-fs-p: 13px;
+  --nvs-fs-m: 15px;
+  --nvs-fs-g: 20px;
+}

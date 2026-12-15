@@ -1,10 +1,32 @@
 import { useEffect, useState } from "react";
 
-import { api } from "../../shared/api";
+import { api, ErroApi } from "../../shared/api";
 import { PLATAFORMA } from "../../shared/devolucao";
 import { prazoRestante, quando, reais } from "../../shared/formato";
 import { PainelML } from "./PainelML";
-import { CLASSE, DEPOSITO, type Contestacao, type Tela } from "./tipos";
+import { CLASSE, DEPOSITO, type Contestacao, type Lancamento, type Movimento, type Tela } from "./tipos";
+
+/** O mesmo SKU e quantidade que o servidor usa no lançamento (servico._produto_vendido / soma dos itens). */
+function alvoDoLancamento(tela: Tela, l: Lancamento): { sku: string; quantidade: number } {
+  const quantidade = tela.devolucao.itens.reduce((t, i) => t + (i.quantidade || 0), 0) || 1;
+  if (l.sku === "recebido") return { sku: tela.conferencia?.sku_recebido || "?", quantidade };
+  const skus = new Set(tela.devolucao.itens.map((i) => i.sku).filter(Boolean));
+  const itens = tela.olist.pedidos.flatMap((p) => p.itens);
+  const alvo = itens.filter((i) => skus.has(i.sku));
+  const lista = alvo.length ? alvo : itens;
+  return { sku: lista.length === 1 ? lista[0].sku : "? (pedido com vários itens)", quantidade };
+}
+
+function textoMovimento(m: Movimento): string {
+  return `${m.tipo === "E" ? "Entrada" : "Saída"} de ${m.quantidade} un do SKU ${m.sku || `(produto ${m.produto_id})`} em ${DEPOSITO[m.deposito]}`;
+}
+
+/** O movimento em dúvida. Registro antigo (sem o detalhe) só tem a chave produto:depósito:tipo. */
+function textoPendente(p: Lancamento): string {
+  if (p.incerto_mov) return textoMovimento(p.incerto_mov);
+  const [pid, deposito, tipo] = (p.incerto ?? "").split(":");
+  return `${tipo === "E" ? "Entrada" : "Saída"} no produto ${pid} da Olist em ${DEPOSITO[deposito as keyof typeof DEPOSITO] ?? deposito}`;
+}
 
 interface Props {
   tela: Tela;
@@ -58,11 +80,14 @@ export function Veredito({ tela, onAtualizar, onIrParaProvas, parte }: Props) {
             <ul className="lancamentos">
               {c.lancamentos.map((l, i) => {
                 const feito = resultado[i];
+                const alvo = alvoDoLancamento(tela, l);
                 return (
-                  <li key={`${l.sku}-${l.deposito}-${l.tipo}`} className={feito ? (feito.ok ? "ok" : "falhou") : ""}>
-                    <strong>{l.tipo === "E" ? "Entrada" : "Saída"}</strong> do {l.sku === "vendido" ? "produto vendido" : "produto que chegou"}
+                  <li key={`${l.sku}-${l.deposito}-${l.tipo}`} className={feito ? (feito.ok ? "ok" : feito.incerto ? "" : "falhou") : ""}>
+                    <strong>{l.tipo === "E" ? "Entrada" : "Saída"}</strong> de <strong>{feito?.quantidade ?? alvo.quantidade} un</strong>
+                    {" "}do {l.sku === "vendido" ? "produto vendido" : "produto que chegou"} (SKU <strong>{feito?.sku_olist || alvo.sku}</strong>)
                     {" "}em {DEPOSITO[l.deposito]}{l.deposito === "avaria" ? ` ${PLATAFORMA[d.plataforma]}` : ""}
-                    {feito && <small>{feito.ok ? `Feito${feito.pela_olist ? " pela Olist" : ""} (${feito.sku_olist})` : `Falhou: ${feito.erro}`}</small>}
+                    {feito && <small>{feito.incerto ? "Sem resposta da Olist: confira o saldo lá"
+                      : feito.ok ? `Feito${feito.pela_olist ? " pela Olist" : ""} (${feito.sku_olist})` : `Falhou: ${feito.erro}`}</small>}
                   </li>
                 );
               })}
@@ -132,19 +157,32 @@ function Devolucao({ tela, onFeito }: { tela: Tela; onFeito: () => void }) {
   const devolucaoNota = pedido?.nota_devolucao;
   const pelaOlist = !!nota && nota.situacao !== "Cancelada" && !(c.classe === "C" && !c.erro_nosso);
   const avaria = c.lancamentos.some((l) => l.deposito === "avaria");
+  const resultado = c.estoque_resultado ?? [];
+  // Lançamento que ficou sem resposta da Olist (gravado pelo servidor com o marcador da tentativa).
+  const pendente = resultado.find((r) => r?.incerto) ?? null;
+  const [incertoAgora, setIncertoAgora] = useState(false);
 
-  async function lancar(viaOlist: boolean) {
-    const pergunta = viaOlist
-      ? avaria
-        ? `Confirma que já fez o "devolver produtos" na Olist? Agora a Central tira do Geral e põe na Avaria ${PLATAFORMA[tela.devolucao.plataforma]}.`
-        : `Confirma que já fez o "devolver produtos" na Olist? O estoque já voltou ao Geral por lá; a Central só registra.`
-      : "Lançar estes movimentos no estoque da Olist agora? Isso altera o saldo real.";
-    if (!window.confirm(pergunta)) return;
+  // Só leitura: exatamente o que o servidor vai postar agora (kit em componentes, o que já entrou fora).
+  async function previa(viaOlist: boolean, resposta?: "foi" | "nao_foi"): Promise<Movimento[]> {
+    const q = new URLSearchParams({ ...(viaOlist ? { via_olist: "1" } : {}), ...(resposta ? { incerto: resposta } : {}) });
+    return (await api.get<{ movimentos: Movimento[] }>(`/conferencia/${tela.devolucao.id}/lancar-estoque?${q}`)).movimentos;
+  }
+
+  const listar = (movs: Movimento[]) => movs.map((m) => `• ${textoMovimento(m)}`).join("\n");
+
+  /** Prévia → confirm → POST com os movimentos confirmados (o servidor recusa se mudaram). */
+  async function executar(viaOlist: boolean, pergunta: (movs: Movimento[]) => string, corpo: Record<string, unknown> = {},
+                          resposta?: "foi" | "nao_foi") {
     setErro(null);
     setEnviando(true);
     try {
-      await api.post(`/conferencia/${tela.devolucao.id}/lancar-estoque`, { via_olist: viaOlist });
+      const movimentos = await previa(viaOlist, resposta);
+      if (!window.confirm(pergunta(movimentos))) return;
+      await api.post(`/conferencia/${tela.devolucao.id}/lancar-estoque`, { via_olist: viaOlist, ...corpo, movimentos_esperados: movimentos });
+      setIncertoAgora(false);
     } catch (e) {
+      const incerto = e instanceof ErroApi && e.corpo?.incerto;
+      setIncertoAgora(!!incerto);
       setErro((e as Error).message);
     } finally {
       setEnviando(false);
@@ -152,8 +190,40 @@ function Devolucao({ tela, onFeito }: { tela: Tela; onFeito: () => void }) {
     }
   }
 
+  const lancar = (viaOlist: boolean) => executar(viaOlist, (movs) => {
+    const lista = movs.length ? `\n\nA Central vai lançar na Olist:\n${listar(movs)}` : "\n\nA Central não lança nada na Olist: só registra.";
+    return viaOlist
+      ? `Confirma que já fez o "devolver produtos" na Olist?${lista}`
+      : `Lançar no estoque da Olist agora? Isso altera o saldo real.${lista}`;
+  });
+
+  // O operador conferiu na Olist: diz se o movimento pendente entrou. A resposta volta com o movimento e o
+  // marcador DESTA tentativa; se a tela estiver velha, o servidor recusa (409).
+  async function responder(foi: boolean) {
+    if (!pendente) return;
+    const resposta = foi ? "foi" : "nao_foi";
+    await executar(pelaOlist, (movs) =>
+      `Movimento sem resposta da Olist:\n• ${textoPendente(pendente)}\n\n`
+      + (foi ? "Vou registrar que ENTROU (não lança de novo)" : "Vou registrar que NÃO entrou")
+      + (movs.length ? ` e lançar agora:\n${listar(movs)}` : ". Não falta lançar mais nada.")
+      + "\n\nConfirma?",
+      { incerto: resposta, movimento: pendente.incerto, marcador: pendente.incerto_em }, resposta);
+  }
+
   let acao;
-  if (c.estoque_lancado_em) {
+  if (pendente && !c.estoque_lancado_em) {
+    acao = (
+      <div className="aviso" role="status" style={{ background: "#fff8e1", border: "1px solid #ffb300", color: "#8d6e00" }}>
+        <strong>⚠️ Lançamento incerto — confira a Olist.</strong> {textoPendente(pendente)} ficou sem resposta.
+        <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
+          <button type="button" className="botao" onClick={() => responder(true)} disabled={enviando}>Entrou na Olist</button>
+          <button type="button" className="botao" onClick={() => responder(false)} disabled={enviando}>Não entrou</button>
+        </div>
+      </div>
+    );
+  } else if (incertoAgora) {
+    acao = null; // sem botão de repetir: espera a tela recarregar com o pendente
+  } else if (c.estoque_lancado_em) {
     acao = <p className="aviso ok">Estoque lançado em {quando(c.estoque_lancado_em)}.</p>;
   } else if (pelaOlist) {
     acao = (
@@ -182,7 +252,7 @@ function Devolucao({ tela, onFeito }: { tela: Tela; onFeito: () => void }) {
   return (
     <>
       {acao}
-      {erro && <p className="aviso erro" role="alert">{erro}</p>}
+      {erro && <p className={incertoAgora ? "aviso" : "aviso erro"} role="alert">{erro}</p>}
       <div className="bloco-nota">
         <h4>NF de devolução</h4>
         {!nota ? (

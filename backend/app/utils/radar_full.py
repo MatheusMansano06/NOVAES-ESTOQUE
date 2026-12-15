@@ -56,21 +56,8 @@ def _semaforo(vel, dias_ruptura, dias_p_agendar, chegando, lead_time) -> str:
     return "ok"
 
 
-def calcular_radar_full(ml, db, meta_dias: int = 30, lead_time_dias: int = 5,
-                        horizonte: int = 21) -> Dict:
-    """Monta o radar. Estoque vem ao vivo do Full; velocidade do motor da Lista
-    de Compra (snapshots diários + bootstrap histórico)."""
-    token = ml.get_access_token()
-    if not token:
-        return {"erro": "sem_token", "parametros": {}, "resumo": {}, "itens": []}
-
-    agora = datetime.utcnow()
-    snaps = _snapshots_por_item(db)
-    rows = (db.query(MercadoLivreItemCache)
-            .filter(MercadoLivreItemCache.full == True,  # noqa: E712
-                    MercadoLivreItemCache.status == "active")
-            .all())
-
+def _estoque_ao_vivo(ml, db, token, rows) -> tuple:
+    """({item_id: [inventory_id]}, {inventory_id: (available, chegando)}) lidos ao vivo do Full."""
     # 1) inventory_ids: do cache; o que faltar, resolve ao vivo e persiste.
     inv_por_item: Dict[str, List[str]] = {}
     faltando: List[str] = []
@@ -104,6 +91,45 @@ def calcular_radar_full(ml, db, meta_dias: int = 30, lead_time_dias: int = 5,
         with ThreadPoolExecutor(max_workers=_POOL) as ex:
             for inv, val in ex.map(lambda i: _stock_de_inventory(ml, token, i), invs):
                 stock[inv] = val
+    return inv_por_item, stock
+
+
+def a_caminho_por_sku(ml, db) -> Dict[str, int] | None:
+    """{SKU: unidades a caminho do Full ML}, só > 0. None sem token. Anúncios que dividem o mesmo
+    inventory contam uma vez. Inclui pausados: sem estoque no Full o ML pausa o anúncio."""
+    token = ml.get_access_token()
+    if not token:
+        return None
+    rows = (db.query(MercadoLivreItemCache)
+            .filter(MercadoLivreItemCache.full == True,  # noqa: E712
+                    MercadoLivreItemCache.status.in_(("active", "paused")))
+            .all())
+    inv_por_item, stock = _estoque_ao_vivo(ml, db, token, rows)
+    invs_por_sku: Dict[str, set] = {}
+    for r in rows:
+        sku = (r.sku or "").strip().upper()
+        if sku:
+            invs_por_sku.setdefault(sku, set()).update(inv_por_item.get(r.item_id, []))
+    somas = {sku: sum(stock.get(i, (0, 0))[1] for i in invs) for sku, invs in invs_por_sku.items()}
+    return {sku: n for sku, n in somas.items() if n > 0}
+
+
+def calcular_radar_full(ml, db, meta_dias: int = 30, lead_time_dias: int = 5,
+                        horizonte: int = 21) -> Dict:
+    """Monta o radar. Estoque vem ao vivo do Full; velocidade do motor da Lista
+    de Compra (snapshots diários + bootstrap histórico)."""
+    token = ml.get_access_token()
+    if not token:
+        return {"erro": "sem_token", "parametros": {}, "resumo": {}, "itens": []}
+
+    agora = datetime.utcnow()
+    snaps = _snapshots_por_item(db)
+    rows = (db.query(MercadoLivreItemCache)
+            .filter(MercadoLivreItemCache.full == True,  # noqa: E712
+                    MercadoLivreItemCache.status == "active")
+            .all())
+
+    inv_por_item, stock = _estoque_ao_vivo(ml, db, token, rows)
 
     # 3) agrupa por SKU (anúncios do mesmo SKU somam estoque e velocidade)
     grupos: Dict[str, Dict] = {}

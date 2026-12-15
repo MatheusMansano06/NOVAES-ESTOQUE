@@ -350,6 +350,27 @@
   "desfazer_item_embale"
  ],
  [
+  "/api/embaldes/{embale_id}/itens/{item_id}/desfazer",
+  [
+   "GET"
+  ],
+  "previa_desfazer_item_embale"
+ ],
+ [
+  "/api/embaldes/{embale_id}/itens/{item_id}/incerto",
+  [
+   "GET"
+  ],
+  "conferir_incerto_item_embale"
+ ],
+ [
+  "/api/embaldes/{embale_id}/itens/{item_id}/resolver-incerto",
+  [
+   "POST"
+  ],
+  "resolver_incerto_item_embale"
+ ],
+ [
   "/api/embaldes/{embale_id}/historico-full",
   [
    "GET"
@@ -561,6 +582,13 @@
   "ml_anuncio_duplicar"
  ],
  [
+  "/api/ml/anuncios/{item_id:str}/duplicar",
+  [
+   "GET"
+  ],
+  "ml_anuncio_duplicar_previa"
+ ],
+ [
   "/api/ml/categorias",
   [
    "GET"
@@ -741,6 +769,13 @@
    "POST"
   ],
   "atualizar_estoque_olist"
+ ],
+ [
+  "/api/olist/atualizar-estoque/resolver-incerto",
+  [
+   "POST"
+  ],
+  "resolver_envio_incerto_olist"
  ],
  [
   "/api/olist/adicionar-manual",
@@ -1044,32 +1079,11 @@
   "lista_compra"
  ],
  [
-  "/api/lista-compra/atualizar-estoque",
-  [
-   "POST"
-  ],
-  "lista_compra_atualizar_estoque"
- ],
- [
-  "/api/lista-compra/vincular-estoque-olist",
-  [
-   "POST"
-  ],
-  "lista_compra_vincular_estoque_olist"
- ],
- [
-  "/api/lista-compra/parados",
+  "/api/lista-compra/a-caminho",
   [
    "GET"
   ],
-  "lista_compra_parados_status"
- ],
- [
-  "/api/lista-compra/parados/iniciar",
-  [
-   "POST"
-  ],
-  "lista_compra_parados_iniciar"
+  "lista_compra_a_caminho"
  ],
  [
   "/api/central/devolucoes",
@@ -1117,6 +1131,13 @@
   "/api/central/conferencia/{id:int}/lancar-estoque",
   [
    "POST"
+  ],
+  "handler"
+ ],
+ [
+  "/api/central/conferencia/{id:int}/lancar-estoque",
+  [
+   "GET"
   ],
   "handler"
  ],
