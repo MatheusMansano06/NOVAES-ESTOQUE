@@ -77,7 +77,7 @@ def test_candidatas_filtra_status():
     ]
     r = promocao_ml.candidatas(resposta)
     assert [c["id"] for c in r] == ["C1"]
-    assert set(r[0]) == {"id", "type", "name", "finish_date", "price", "original_price",
+    assert set(r[0]) == {"id", "type", "name", "start_date", "finish_date", "price", "original_price",
                          "suggested_discounted_price", "min_discounted_price",
                          "max_discounted_price", "meli_percentage"}
 
@@ -88,6 +88,17 @@ def test_candidatas_exclui_desconto_proprio():
         {"id": "C1", "type": "DEAL", "status": "candidate"},
     ]
     assert [c["id"] for c in promocao_ml.candidatas(resposta)] == ["C1"]
+
+
+def test_candidatas_exclui_cupom():
+    # Caso real (farol MLB5269708473): 3 aplicáveis + 6 cupons, que o ML mostra bloqueados no anúncio.
+    resposta = [
+        {"id": "P-1", "type": "DEAL", "name": "Natal", "status": "candidate"},
+        {"id": "C-2", "type": "SELLER_CAMPAIGN", "name": "DEZEMBRO FERIAS", "status": "candidate"},
+        {"id": "C-3", "type": "SELLER_COUPON_CAMPAIGN", "name": "Cupom de recompra", "status": "candidate"},
+        {"id": "C-4", "type": "SELLER_COUPON_CAMPAIGN", "name": "Cupom de live", "status": "candidate"},
+    ]
+    assert [c["id"] for c in promocao_ml.candidatas(resposta)] == ["P-1", "C-2"]
 
 
 def test_verificar_todos_simultaneo_retorna_sem_chamar_ml(monkeypatch):
