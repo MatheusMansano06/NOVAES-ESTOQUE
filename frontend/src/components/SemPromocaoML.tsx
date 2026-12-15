@@ -278,13 +278,12 @@ export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
       if (!r.ok || d.erro) throw new Error(d.erro || `Erro ${r.status}`)
       setDados(d as Resposta)
       setErro('')
-      onTotal?.((d.itens || []).length)
     } catch (e) {
       setErro('Não foi possível carregar: ' + String(e instanceof Error ? e.message : e))
     } finally {
       setCarregando(false)
     }
-  }, [onTotal])
+  }, [])
 
   useEffect(() => {
     carregar()
@@ -305,13 +304,14 @@ export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
   }
 
   const removerItem = (itemId: string) => {
-    setDados(prev => {
-      if (!prev) return prev
-      const itens = prev.itens.filter(i => i.item_id !== itemId)
-      onTotal?.(itens.length)
-      return { ...prev, itens }
-    })
+    setDados(prev => (prev ? { ...prev, itens: prev.itens.filter(i => i.item_id !== itemId) } : prev))
   }
+
+  // Único ponto que avisa o pai (badge), fora de qualquer updater.
+  const totalItens = dados?.itens.length
+  useEffect(() => {
+    if (totalItens != null) onTotal?.(totalItens)
+  }, [totalItens, onTotal])
 
   const itens = dados?.itens ?? []
   const comCampanha = itens.filter(i => i.candidatas.length > 0)
