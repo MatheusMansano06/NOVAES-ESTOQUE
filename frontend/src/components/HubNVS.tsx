@@ -15,7 +15,7 @@ import {
 } from 'motion/react'
 import './HubNVS.css'
 
-export type DestinoHub = 'central-devolucoes' | 'notas-fiscais' | 'full-operacoes' | 'lista-compra'
+export type DestinoHub = 'central-devolucoes' | 'notas-fiscais' | 'full-operacoes' | 'lista-compra' | 'sem-promocao-ml'
 export type OperadorHub = { id: number; nome: string }
 
 // Sem PIN (adendo 2): o Hub sempre começa em repouso e o logo sempre abre.
@@ -66,6 +66,7 @@ const FERRAMENTAS: { destino: DestinoHub; titulo: string; icone: ReactNode }[] =
   { destino: 'notas-fiscais', titulo: 'Entrada de Produtos', icone: <IconeEntrada /> },
   { destino: 'full-operacoes', titulo: 'Separação FULL', icone: <IconeSeparacao /> },
   { destino: 'lista-compra', titulo: 'Lista de Compra', icone: <IconeListaCompra /> },
+  { destino: 'sem-promocao-ml', titulo: 'Sem Promoção ML', icone: <IconeSemPromocao /> },
 ]
 
 // Círculo de cada operador: tons suaves, fixos pelo id (o mesmo nome tem sempre a mesma cor).
@@ -675,6 +676,16 @@ function IconeSeparacao() {
       <path d="M17 10h-3.5A3.5 3.5 0 0 0 10 13.5v25a3.5 3.5 0 0 0 3.5 3.5h21a3.5 3.5 0 0 0 3.5-3.5v-25A3.5 3.5 0 0 0 34.5 10H31" />
       <rect x="17" y="7" width="14" height="6" rx="2" />
       <path d="M16.5 22l2.5 2.5 4.5-4.5M27 22.5h5M16.5 32l2.5 2.5 4.5-4.5M27 32.5h5" />
+    </svg>
+  )
+}
+
+function IconeSemPromocao() {
+  return (
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <path d="M7 24.5V9h15.5L41 27.5 25.5 43z" />
+      <circle cx="15" cy="17" r="2.6" />
+      <path d="M21 32l10-10M22.5 23.5h.01M29.5 30.5h.01" />
     </svg>
   )
 }
