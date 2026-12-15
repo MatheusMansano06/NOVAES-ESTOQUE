@@ -10,7 +10,7 @@ from app.integracoes.mercado_livre import ml
 from app.models import MercadoLivreItemCache, MLPromocaoStatus
 from database import SessionLocal
 
-CAMPOS_CANDIDATA = ("id", "type", "name", "finish_date", "price", "original_price",
+CAMPOS_CANDIDATA = ("id", "type", "name", "start_date", "finish_date", "price", "original_price",
                     "suggested_discounted_price", "min_discounted_price", "max_discounted_price",
                     "meli_percentage")
 
@@ -27,11 +27,16 @@ def _validas(resposta: Any) -> List[dict]:
     return [p for p in _lista(resposta) if _tem_promocao([p])]
 
 
+# Cupom vem como "candidate", mas não se aplica por anúncio: no ML aparece com cadeado.
+TIPOS_NAO_APLICAVEIS = {"SELLER_COUPON_CAMPAIGN"}
+
+
 def candidatas(resposta: Any) -> List[dict]:
+    """Só as campanhas que dá para aplicar neste anúncio."""
     return [{campo: p.get(campo) for campo in CAMPOS_CANDIDATA}
             for p in _lista(resposta)
             if str(p.get("status") or "").lower() == "candidate"
-            and str(p.get("type") or "").upper() not in TIPOS_QUE_NAO_SAO_PROMOCAO]
+            and str(p.get("type") or "").upper() not in TIPOS_QUE_NAO_SAO_PROMOCAO | TIPOS_NAO_APLICAVEIS]
 
 
 def registrar(db, item_id: str, resposta: Optional[Any], agora: datetime) -> MLPromocaoStatus:

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { motion, useReducedMotion } from 'motion/react'
 import { PROMO_TIPOS_COM_PRECO } from './AnunciosMercadoLivre'
 import { Icone } from '../ui/icones'
@@ -12,6 +13,7 @@ interface Candidata {
   id: string | null
   type: string
   name: string | null
+  start_date?: string | null
   finish_date?: string | null
   price?: number | null
   original_price?: number | null
@@ -101,13 +103,11 @@ const pos = (v?: number | null): number | null => (v != null && v > 0 ? v : null
 const precoBase = (c: Candidata): number | null =>
   pos(c.suggested_discounted_price) ?? pos(c.price) ?? pos(c.max_discounted_price)
 
+// Igual ao ML: começa no menor desconto permitido (preço máximo); sem faixa, vale o sugerido.
 const precoPadrao = (c: Candidata): number | null => {
-  const base = precoBase(c)
+  const base = pos(c.max_discounted_price) ?? precoBase(c)
   return base == null ? null : clamp(base, c.min_discounted_price, c.max_discounted_price)
 }
-
-// Cupom não muda o preço do anúncio (o vendedor paga o cupom).
-const ehCupom = (c: Candidata) => c.type === 'SELLER_COUPON_CAMPAIGN'
 
 const chave = (c: Candidata, i: number) => (c.id ? `${c.type}:${c.id}` : `${c.type}#${i}`)
 
@@ -124,27 +124,32 @@ const TIPOS: Record<string, string> = {
   PRICE_MATCHING_MELI_ALL: 'Preço competitivo',
   LIGHTNING: 'Relâmpago',
   DOD: 'Oferta do dia',
-  SELLER_COUPON_CAMPAIGN: 'Cupom',
   UNHEALTHY_STOCK: 'Estoque parado',
   VOLUME: 'Desconto por volume',
   PRE_NEGOTIATED: 'Pré-negociada',
 }
 
-function LinhaCampanha({ item, c, imposto, preco, melhor, onPreco, onAplicar, aplicando }: {
+// "13 a 24/12" (ou só "até 24/12").
+const periodo = (c: Candidata): string | null => {
+  const ini = ate(c.start_date), fim = ate(c.finish_date)
+  return ini && fim ? `${ini} a ${fim}` : fim ? `até ${fim}` : null
+}
+
+// Preço que o ML sugere para a campanha (respeitando mín/máx quando o preço é nosso).
+const precoSugerido = (c: Candidata): number | null =>
+  PROMO_TIPOS_COM_PRECO.has(c.type) ? precoPadrao(c) : precoBase(c)
+
+function LinhaCampanha({ item, c, imposto, melhor, onParticipar }: {
   item: ItemSemPromo
   c: Candidata
   imposto: number
-  preco: number | null
   melhor: boolean
-  onPreco?: (v: string) => void
-  onAplicar: () => void
-  aplicando: boolean
+  onParticipar: () => void
 }) {
-  const editavel = PROMO_TIPOS_COM_PRECO.has(c.type)
-  const cupom = ehCupom(c)
+  const preco = precoSugerido(c)
   const m = preco != null ? margem(preco, item, bonusDe(c), imposto) : null
   const desc = preco != null && item.preco_cheio > 0 ? (1 - preco / item.preco_cheio) * 100 : 0
-  const fim = ate(c.finish_date)
+  const quando = periodo(c)
   const nome = c.name ?? TIPOS[c.type] ?? c.type
   return (
     <li className={`nvs-sp-camp${melhor ? ' nvs-sp-camp--melhor' : ''}`}>
@@ -152,7 +157,7 @@ function LinhaCampanha({ item, c, imposto, preco, melhor, onPreco, onAplicar, ap
         <strong>{nome}</strong>
         <span>
           {TIPOS[c.type] ?? c.type}
-          {fim && <> · até {fim}</>}
+          {quando && <> · {quando}</>}
           {pos(c.meli_percentage) != null && <> · ML banca {c.meli_percentage}%</>}
         </span>
         {melhor && <em className="nvs-sp-selo">Melhor margem</em>}
@@ -160,32 +165,13 @@ function LinhaCampanha({ item, c, imposto, preco, melhor, onPreco, onAplicar, ap
 
       <div className="nvs-sp-camp__preco">
         <span className="nvs-sp-rotulo">Preço final</span>
-        {editavel && onPreco ? (
-          <>
-            <label className="nvs-sp-campo">
-              <span aria-hidden="true">R$</span>
-              <input
-                type="text" inputMode="decimal" defaultValue={preco != null ? preco.toFixed(2) : ''}
-                onChange={e => onPreco(e.target.value)}
-                aria-label={`Preço na campanha ${nome}`}
-              />
-            </label>
-            {(c.min_discounted_price != null || c.max_discounted_price != null) && (
-              <span className="nvs-sp-faixa">
-                {c.min_discounted_price != null ? `mín ${brl(c.min_discounted_price)}` : ''}
-                {c.min_discounted_price != null && c.max_discounted_price != null ? ' · ' : ''}
-                {c.max_discounted_price != null ? `máx ${brl(c.max_discounted_price)}` : ''}
-              </span>
-            )}
-          </>
-        ) : (
-          <b>{preco != null ? brl(preco) : '—'}</b>
-        )}
+        <b>{preco != null ? brl(preco) : '—'}</b>
+        {PROMO_TIPOS_COM_PRECO.has(c.type) && <span className="nvs-sp-faixa">menor desconto · ajusta ao participar</span>}
       </div>
 
       <div className="nvs-sp-camp__desc">
         <span className="nvs-sp-rotulo">Desconto</span>
-        <b>{cupom ? 'cupom' : desc > 0 ? `-${desc.toFixed(0)}%` : '—'}</b>
+        <b>{desc > 0 ? `-${desc.toFixed(0)}%` : '—'}</b>
       </div>
 
       <div className="nvs-sp-camp__margem">
@@ -197,18 +183,169 @@ function LinhaCampanha({ item, c, imposto, preco, melhor, onPreco, onAplicar, ap
             {brl(m)} <small>{((m / preco) * 100).toFixed(0)}%</small>
           </b>
         )}
-        {cupom && m != null && <span className="nvs-sp-faixa">sem o desconto do cupom</span>}
       </div>
 
       <button
         type="button" className="nvs-sp-aplicar"
-        onClick={onAplicar} disabled={aplicando || !c.id}
-        aria-busy={aplicando || undefined}
+        onClick={onParticipar} disabled={!c.id}
         title={!c.id ? 'Campanha sem id: não dá para inscrever por aqui' : undefined}
       >
-        {aplicando ? 'Aplicando…' : 'Aplicar'}
+        Participar
       </button>
     </li>
+  )
+}
+
+const num2 = (n: number) => n.toFixed(2).replace('.', ',')
+
+// Confirmação no estilo do Mercado Livre: desconto % e preço final andam juntos.
+function ModalParticipar({ item, c, imposto, onFechar, onConfirmar }: {
+  item: ItemSemPromo
+  c: Candidata
+  imposto: number
+  onFechar: () => void
+  onConfirmar: (deal_price?: number) => Promise<void>
+}) {
+  const editavel = PROMO_TIPOS_COM_PRECO.has(c.type)
+  const cheio = item.preco_cheio
+  const inicial = precoSugerido(c)
+  const descDe = (p: number) => (cheio > 0 ? Math.round((1 - p / cheio) * 1000) / 10 : 0)
+  const [precoTxt, setPrecoTxt] = useState(inicial != null ? num2(inicial) : '')
+  const [descTxt, setDescTxt] = useState(inicial != null ? String(descDe(inicial)).replace('.', ',') : '')
+  const [enviando, setEnviando] = useState(false)
+  const [erro, setErro] = useState('')
+  const nome = c.name ?? TIPOS[c.type] ?? c.type
+  const quando = periodo(c)
+  const sugerido = editavel ? pos(c.suggested_discounted_price) : null
+
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !enviando) onFechar() }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [enviando, onFechar])
+
+  const lido = parsePreco(precoTxt)
+  const preco = editavel ? (Number.isFinite(lido) && lido > 0 ? lido : null) : inicial
+  const bonus = bonusDe(c)
+  const porSuaConta = preco != null ? Math.max(0, cheio - preco - bonus) : null
+  const voceRecebe = preco != null && item.tarifa_pct != null && item.frete_custo != null
+    ? preco - (preco * item.tarifa_pct / 100 + (item.tarifa_fixo ?? 0)) - item.frete_custo
+    : null
+  const m = preco != null ? margem(preco, item, bonus, imposto) : null
+  const min = c.min_discounted_price, max = c.max_discounted_price
+  const foraDaFaixa = preco != null && ((min != null && preco < min - 0.001) || (max != null && preco > max + 0.001))
+
+  const mudarPreco = (v: string) => {
+    setPrecoTxt(v); setErro('')
+    const p = parsePreco(v)
+    if (Number.isFinite(p) && p > 0) setDescTxt(String(descDe(p)).replace('.', ','))
+  }
+  const mudarDesc = (v: string) => {
+    setDescTxt(v); setErro('')
+    const d = parsePreco(v)
+    if (Number.isFinite(d) && d >= 0 && d < 100) setPrecoTxt(num2(Math.round(cheio * (1 - d / 100) * 100) / 100))
+  }
+
+  const confirmar = async () => {
+    if (editavel) {
+      if (preco == null) { setErro('Informe um preço final válido.'); return }
+      if (min != null && preco < min - 0.001) { setErro(`O preço mínimo desta campanha é ${brl(min)}.`); return }
+      if (max != null && preco > max + 0.001) { setErro(`O preço máximo desta campanha é ${brl(max)}.`); return }
+    }
+    setEnviando(true); setErro('')
+    try {
+      await onConfirmar(editavel && preco != null ? Math.round(preco * 100) / 100 : undefined)
+    } catch (e) {
+      setErro(String(e instanceof Error ? e.message : e))
+      setEnviando(false)
+    }
+  }
+
+  // Portal: dentro da lista o modal ficava preso atrás dos cartões (transform cria contexto de empilhamento).
+  return createPortal(
+    <div className="nvs-sp-modal-fundo" onClick={() => { if (!enviando) onFechar() }}>
+      <div className="nvs-sp-modal" role="dialog" aria-modal="true" aria-labelledby="nvs-sp-modal-titulo" onClick={e => e.stopPropagation()}>
+        <h2 id="nvs-sp-modal-titulo">Confirme os detalhes da promoção</h2>
+
+        <div className="nvs-sp-modal__produto">
+          <span className="nvs-sp-foto">{item.thumbnail ? <img src={item.thumbnail} alt="" /> : null}</span>
+          <span>
+            <strong>{item.titulo}</strong>
+            <small>{item.sku ? `SKU ${item.sku} · ` : ''}{item.item_id}</small>
+          </span>
+        </div>
+
+        <dl className="nvs-sp-modal__info">
+          <dt>Promoção</dt>
+          <dd>{nome} <span className="nvs-sp-modal__tipo">{TIPOS[c.type] ?? c.type}</span>{quando && <small> · {quando}</small>}</dd>
+          <dt>Preço original</dt>
+          <dd><b>{brl(cheio)}</b></dd>
+        </dl>
+
+        <div className="nvs-sp-modal__quadro">
+          <label className="nvs-sp-modal__linha">
+            <span>Desconto</span>
+            <span className={`nvs-sp-modal__campo${editavel ? '' : ' nvs-sp-modal__campo--fixo'}`}>
+              <input type="text" inputMode="decimal" value={descTxt} readOnly={!editavel}
+                onChange={e => mudarDesc(e.target.value)} aria-label="Desconto em porcentagem" />
+              <em>%</em>
+            </span>
+          </label>
+
+          <div className="nvs-sp-modal__linha nvs-sp-modal__linha--leve">
+            <span>Por sua conta</span>
+            <span>{porSuaConta != null ? `- ${brl(porSuaConta)}` : '—'}</span>
+          </div>
+          {bonus > 0 && (
+            <div className="nvs-sp-modal__linha nvs-sp-modal__linha--leve">
+              <span>Mercado Livre banca</span>
+              <span>- {brl(bonus)}</span>
+            </div>
+          )}
+
+          <label className="nvs-sp-modal__linha nvs-sp-modal__linha--forte">
+            <span>Preço final</span>
+            <span className={`nvs-sp-modal__campo${editavel ? '' : ' nvs-sp-modal__campo--fixo'}${foraDaFaixa ? ' nvs-sp-modal__campo--erro' : ''}`}>
+              <em>R$</em>
+              <input type="text" inputMode="decimal" value={precoTxt} readOnly={!editavel} autoFocus={editavel}
+                onChange={e => mudarPreco(e.target.value)} aria-label="Preço final"
+                onKeyDown={e => { if (e.key === 'Enter') confirmar() }} />
+            </span>
+          </label>
+          {editavel && (min != null || max != null) && (
+            <p className={`nvs-sp-modal__faixa${foraDaFaixa ? ' nvs-sp-neg' : ''}`}>
+              Permitido pelo ML: {min != null ? `mín ${brl(min)}` : ''}{min != null && max != null ? ' · ' : ''}{max != null ? `máx ${brl(max)}` : ''}
+              {sugerido != null && Math.abs(sugerido - (preco ?? 0)) > 0.004 && (
+                <> · <button type="button" className="nvs-sp-modal__sugerido" onClick={() => mudarPreco(num2(sugerido))}>usar sugerido {brl(sugerido)}</button></>
+              )}
+            </p>
+          )}
+
+          <div className="nvs-sp-modal__linha nvs-sp-modal__linha--forte">
+            <span>Você recebe</span>
+            <span>{voceRecebe != null ? brl(voceRecebe) : '—'}</span>
+          </div>
+          <div className="nvs-sp-modal__linha">
+            <span>Sua margem</span>
+            {m != null && preco != null
+              ? <b className={m < 0 ? 'nvs-sp-neg' : 'nvs-sp-posi'}>{brl(m)} <small>{((m / preco) * 100).toFixed(0)}%</small></b>
+              : <span className="nvs-sp-nada">{item.custo == null ? 'sem custo cadastrado' : '—'}</span>}
+          </div>
+          <p className="nvs-sp-modal__nota">"Você recebe" já desconta tarifa e frete do ML; a margem ainda tira custo e imposto ({imposto}%).</p>
+        </div>
+
+        {erro && <p role="alert" className="nvs-sp-aviso">{erro}</p>}
+
+        <div className="nvs-sp-modal__acoes">
+          <button type="button" className="nvs-sp-aplicar nvs-sp-modal__confirmar" onClick={confirmar}
+            disabled={enviando || (editavel && (preco == null || foraDaFaixa))} aria-busy={enviando || undefined}>
+            {enviando ? 'Confirmando…' : 'Confirmar'}
+          </button>
+          <button type="button" className="nvs-sp-modal__cancelar" onClick={onFechar} disabled={enviando}>Cancelar</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -249,74 +386,31 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
   onToggle: () => void
   onAplicado: (itemId: string) => void
 }) {
-  // Preço editado por campanha (só tipos com preço); sem edição vale o padrão.
-  const [editados, setEditados] = useState<Record<string, string>>({})
-  const [aplicandoId, setAplicandoId] = useState<string | null>(null)
-  const [erro, setErro] = useState('')
+  const [escolhida, setEscolhida] = useState<Candidata | null>(null)
 
-  const precoDe = (c: Candidata, k: string): number | null => {
-    if (ehCupom(c)) return item.preco_cheio
-    if (PROMO_TIPOS_COM_PRECO.has(c.type)) {
-      const e = editados[k]
-      const v = e != null ? parsePreco(e) : NaN
-      return Number.isFinite(v) && v > 0 ? v : precoPadrao(c)
+  // Maior margem primeiro (sem margem calculável vai para o fim); a primeira ganha o selo.
+  const ordenadas = useMemo(() => {
+    const mg = (c: Candidata) => {
+      const p = precoSugerido(c)
+      return p == null ? null : margem(p, item, bonusDe(c), imposto)
     }
-    return precoBase(c)
-  }
+    return item.candidatas
+      .map(c => ({ c, m: mg(c) }))
+      .sort((a, b) => (a.m == null || b.m == null ? (a.m == null ? 1 : 0) - (b.m == null ? 1 : 0) : b.m - a.m))
+  }, [item, imposto])
+  const temMelhor = ordenadas.length > 1 && ordenadas[0].m != null
 
-  const ordenadas = useMemo(
-    () => [...item.candidatas].sort((a, b) => {
-      // Cupom vai para o fim: não muda o preço, então a margem dele parece sempre a maior.
-      if (ehCupom(a) !== ehCupom(b)) return ehCupom(a) ? 1 : -1
-      const preco = (c: Candidata) => (ehCupom(c) ? item.preco_cheio : PROMO_TIPOS_COM_PRECO.has(c.type) ? precoPadrao(c) : precoBase(c))
-      const mg = (c: Candidata) => { const p = preco(c); return p == null ? null : margem(p, item, bonusDe(c), imposto) }
-      const ma = mg(a), mb = mg(b)
-      if (ma == null || mb == null) return ma == null && mb == null ? 0 : ma == null ? 1 : -1
-      return mb - ma
-    }),
-    [item, imposto],
-  )
-
-  // "Melhor margem" só entre campanhas que mudam o preço (cupom não mexe no preço e sempre ganharia).
-  const melhorKey = useMemo(() => {
-    let melhor: { k: string; m: number } | null = null
-    ordenadas.forEach((c, i) => {
-      if (ehCupom(c)) return
-      const p = PROMO_TIPOS_COM_PRECO.has(c.type) ? precoPadrao(c) : precoBase(c)
-      const m = p == null ? null : margem(p, item, bonusDe(c), imposto)
-      if (m != null && (melhor == null || m > melhor.m)) melhor = { k: chave(c, i), m }
+  // Erro sobe para o modal (ele mostra e continua aberto).
+  const participar = async (c: Candidata, deal_price?: number) => {
+    const r = await fetch(`${API_BASE}/api/ml/promocoes/itens/${encodeURIComponent(item.item_id)}/inscrever`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ promotion_id: c.id, promotion_type: c.type, ...(deal_price != null ? { deal_price } : {}) }),
     })
-    return (melhor as { k: string } | null)?.k ?? null
-  }, [ordenadas, item, imposto])
-
-  const aplicar = async (c: Candidata, k: string) => {
-    if (!c.id) return
-    let deal_price: number | undefined
-    if (PROMO_TIPOS_COM_PRECO.has(c.type)) {
-      const v = precoDe(c, k)
-      if (!v || v <= 0) { setErro('Informe um preço de oferta válido'); return }
-      if (c.min_discounted_price != null && v < c.min_discounted_price) { setErro(`Preço abaixo do mínimo permitido (${brl(c.min_discounted_price)})`); return }
-      if (c.max_discounted_price != null && v > c.max_discounted_price) { setErro(`Preço acima do máximo permitido (${brl(c.max_discounted_price)})`); return }
-      deal_price = v
-    }
-    const txt = deal_price != null ? ` por ${brl(deal_price)}` : ''
-    if (!window.confirm(`Adicionar "${item.titulo}" à campanha "${c.name ?? c.type}"${txt}?\n\nIsso altera o anúncio no Mercado Livre.`)) return
-    setErro('')
-    setAplicandoId(k)
-    try {
-      const r = await fetch(`${API_BASE}/api/ml/promocoes/itens/${encodeURIComponent(item.item_id)}/inscrever`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ promotion_id: c.id, promotion_type: c.type, ...(deal_price != null ? { deal_price } : {}) }),
-      })
-      const d = await r.json().catch(() => ({}))
-      if (!r.ok || d.erro) throw new Error(d.erro || 'Falha ao inscrever na campanha')
-      onAplicado(item.item_id)
-    } catch (e) {
-      setErro(String(e instanceof Error ? e.message : e))
-    } finally {
-      setAplicandoId(null)
-    }
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || d.erro) throw new Error(d.erro || 'Falha ao inscrever na campanha')
+    setEscolhida(null)
+    onAplicado(item.item_id)
   }
 
   const n = item.candidatas.length
@@ -361,19 +455,13 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
             <p className="nvs-sp-nota">O Mercado Livre não ofereceu nenhuma campanha para este anúncio agora. A verificação de hora em hora avisa quando aparecer uma.</p>
           ) : (
             <ul className="nvs-sp-camps">
-              {ordenadas.map((c, i) => {
-                const k = chave(c, i)
-                return (
-                  <LinhaCampanha
-                    key={k} item={item} c={c} imposto={imposto}
-                    preco={precoDe(c, k)}
-                    melhor={k === melhorKey && ordenadas.length > 1}
-                    onPreco={PROMO_TIPOS_COM_PRECO.has(c.type) ? v => setEditados(p => ({ ...p, [k]: v })) : undefined}
-                    onAplicar={() => aplicar(c, k)}
-                    aplicando={aplicandoId === k}
-                  />
-                )
-              })}
+              {ordenadas.map(({ c }, i) => (
+                <LinhaCampanha
+                  key={chave(c, i)} item={item} c={c} imposto={imposto}
+                  melhor={i === 0 && temMelhor}
+                  onParticipar={() => setEscolhida(c)}
+                />
+              ))}
             </ul>
           )}
           {item.custo == null && ordenadas.length > 0 && (
@@ -382,8 +470,14 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
           {item.permalink && (
             <a className="nvs-sp-link" href={item.permalink} target="_blank" rel="noreferrer">Ver anúncio no Mercado Livre</a>
           )}
-          {erro && <p role="alert" className="nvs-sp-aviso">{erro}</p>}
         </div>
+      )}
+      {escolhida && (
+        <ModalParticipar
+          item={item} c={escolhida} imposto={imposto}
+          onFechar={() => setEscolhida(null)}
+          onConfirmar={dp => participar(escolhida, dp)}
+        />
       )}
     </article>
   )
