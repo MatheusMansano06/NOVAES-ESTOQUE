@@ -4,6 +4,7 @@ from starlette.requests import Request
 from database import SessionLocal
 from sqlalchemy.orm import load_only
 import json
+import logging
 import re
 import time
 import urllib.error
@@ -11,7 +12,9 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict
 from datetime import datetime
-from app.models import MercadoLivreItemCache, MLNotificacao
+import threading
+from app import promocao_ml
+from app.models import CustoProduto, MercadoLivreItemCache, MLNotificacao, MLPromocaoStatus
 from app.utils.lista_compra import registrar_snapshot_vendas
 from app.utils.radar_full import calcular_radar_full
 from app.integracoes.mercado_livre import ml
@@ -42,6 +45,43 @@ async def ml_anuncios(request: Request):
     resultado = ml.listar_anuncios(status=status, offset=offset, limit=limit, force_refresh=force_refresh, q=q)
     code = 200 if not resultado.get("erro") else 502
     return JSONResponse(resultado, status_code=code, headers={"Cache-Control": "no-store"})
+
+
+async def ml_sem_promocao(request: Request):
+    """GET /api/ml/sem-promocao — anúncios ativos verificados e sem promoção, mais antigos primeiro."""
+    db = SessionLocal()
+    try:
+        linhas = (db.query(MLPromocaoStatus, MercadoLivreItemCache)
+                  .join(MercadoLivreItemCache, MercadoLivreItemCache.item_id == MLPromocaoStatus.item_id)
+                  .filter(MercadoLivreItemCache.status == "active", MLPromocaoStatus.verificado_em.isnot(None))
+                  .all())
+        verificado = max((s.verificado_em for s, _ in linhas), default=None)
+        sem = sorted((l for l in linhas if not l[0].tem_promocao), key=lambda l: l[0].sem_promocao_desde or datetime.max)
+        custos = {c.produto_chave: c.custo for c in db.query(CustoProduto).filter(
+            CustoProduto.produto_chave.in_([i.sku for _, i in sem if i.sku])).all()}
+        itens = [{
+            "item_id": i.item_id, "titulo": i.titulo, "sku": i.sku, "thumbnail": i.thumbnail or i.imagem_principal,
+            "permalink": i.permalink, "preco_cheio": i.preco_original or i.preco,
+            "sem_promocao_desde": s.sem_promocao_desde.isoformat() if s.sem_promocao_desde else None,
+            "ultima_promocao": s.ultima_promocao, "erro": s.erro,
+            "tarifa_pct": i.tarifa_pct, "tarifa_fixo": i.tarifa_fixo, "frete_custo": i.frete_custo,
+            "custo": custos.get(i.sku), "candidatas": promocao_ml.candidatas(json.loads(s.promocoes_json or "[]")),
+        } for s, i in sem]
+        return JSONResponse({"verificado_em": verificado.isoformat() if verificado else None,
+                             "total_ativos": len(linhas), "itens": itens}, headers={"Cache-Control": "no-store"})
+    finally:
+        db.close()
+
+
+async def ml_sem_promocao_verificar(request: Request):
+    """POST /api/ml/sem-promocao/verificar — dispara a verificação em segundo plano."""
+    def rodar():
+        try:
+            promocao_ml.verificar_todos()
+        except Exception:
+            logging.exception("verificação de promoções falhou")
+    threading.Thread(target=rodar, daemon=True).start()
+    return JSONResponse({"ok": True})
 
 
 async def ml_anuncio_vendas(request: Request):
@@ -132,6 +172,11 @@ async def ml_promocao_inscrever(request: Request):
         return JSONResponse({"erro": "promotion_id e promotion_type são obrigatórios"}, status_code=400)
     resultado = ml.inscrever_em_promocao(item_id, promotion_id, promotion_type, deal_price)
     code = 200 if not resultado.get("erro") else 502
+    if code == 200:
+        try:
+            promocao_ml.verificar_item(item_id)
+        except Exception:  # a inscrição já valeu no ML; a próxima rodada horária corrige o status
+            logging.getLogger(__name__).exception("falha ao reverificar promoção de %s", item_id)
     return JSONResponse(resultado, status_code=code, headers={"Cache-Control": "no-store"})
 
 
@@ -656,6 +701,8 @@ rotas = [
     Route("/api/ml/sync", ml_sync_cache, methods=["POST"]),
     Route("/api/ml/anuncios", ml_anuncios, methods=["GET"]),
     Route("/api/ml/promocoes", ml_promocoes, methods=["GET"]),
+    Route("/api/ml/sem-promocao", ml_sem_promocao, methods=["GET"]),
+    Route("/api/ml/sem-promocao/verificar", ml_sem_promocao_verificar, methods=["POST"]),
     Route("/api/ml/promocoes/itens/{item_id:str}/inscrever", ml_promocao_inscrever, methods=["POST"]),
     Route("/api/ml/promocoes/{promotion_id:str}/candidatos", ml_promocao_candidatos, methods=["GET"]),
     Route("/api/ml/anuncios/{item_id:str}/vendas", ml_anuncio_vendas, methods=["GET"]),

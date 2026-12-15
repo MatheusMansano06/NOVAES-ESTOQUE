@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime, Text, Enum, ForeignKey
+from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, Text, Enum, ForeignKey
 from sqlalchemy.orm import relationship
 from database import Base
 from datetime import datetime
@@ -726,3 +726,16 @@ class NegociacaoShopeeItem(Base):
     dados_planilha = Column(Text, default="{}")   # Score, ADGMV, ADO, Rebate, Cluster...
 
     negociacao = relationship("NegociacaoShopee", back_populates="itens")
+
+
+class MLPromocaoStatus(Base):
+    """Estado de promoção de cada anúncio do ML, atualizado de hora em hora (aba Sem Promoção)."""
+    __tablename__ = "ml_promocao_status"
+
+    item_id = Column(String(50), primary_key=True)
+    tem_promocao = Column(Boolean, default=False, nullable=False)
+    promocoes_json = Column(Text, default="[]")
+    sem_promocao_desde = Column(DateTime, nullable=True)
+    ultima_promocao = Column(String(255), nullable=True)   # "Nome (TIPO)"
+    verificado_em = Column(DateTime, nullable=True)   # None = nunca verificado com sucesso
+    erro = Column(Text, nullable=True)

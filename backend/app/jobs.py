@@ -396,6 +396,20 @@ def iniciar_scheduler():
                 coalesce=True,
                 misfire_grace_time=3600,
             )
+        # Status de promoção de cada anúncio ML (aba Sem Promoção), de hora em hora.
+        if os.getenv("ML_SEM_PROMOCAO", "1") == "1":
+            from app import promocao_ml
+            scheduler.add_job(
+                promocao_ml.verificar_todos,
+                'interval',
+                minutes=60,
+                next_run_time=datetime.now() + timedelta(minutes=5),
+                id='ml_sem_promocao',
+                name='ML: status de promoção dos anúncios',
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=3600,
+            )
         # Sincronização de vendas do ML nos horários fixos (fuso de São Paulo).
         # Sem timezone explícito rodaria no fuso do servidor (UTC no Railway).
         tz_vendas = os.getenv("ML_VENDAS_TZ", "America/Sao_Paulo")
