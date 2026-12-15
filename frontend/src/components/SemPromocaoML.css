@@ -1,0 +1,419 @@
+/* Sem Promoção ML — usa a casca da Lista de Compra (.nvs-lc*); aqui só os cartões de anúncio e campanha. */
+
+.nvs-sp-filtros {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.nvs-sp-lista {
+  display: grid;
+  gap: 12px;
+  margin-top: clamp(28px, 4vw, 44px);
+}
+
+/* Ícone de traço (a casca só estiliza o ícone de alerta). */
+.nvs-lc-vazio .nvs-lc-estado__icone svg {
+  width: 30px;
+  height: 30px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ── Cartão do anúncio ─────────────────────────────────────────────────── */
+
+.nvs-sp-item {
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.6);
+  box-shadow: inset 0 0 0 1px var(--lc-fio);
+  transition:
+    background-color 0.25s ease,
+    box-shadow 0.25s ease,
+    translate 0.3s var(--lc-chega);
+}
+
+.nvs-sp-item:hover,
+.nvs-sp-item--aberto {
+  background: #fff;
+  box-shadow:
+    inset 0 0 0 1px var(--lc-fio),
+    0 18px 34px -20px rgba(40, 30, 60, 0.3);
+}
+
+.nvs-sp-item:hover:not(.nvs-sp-item--aberto) {
+  translate: 0 -2px;
+}
+
+.nvs-sp-item__topo {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  padding: 14px 18px 14px 14px;
+  border: 0;
+  border-radius: 24px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.nvs-sp-item__topo:focus-visible {
+  box-shadow: var(--lc-anel);
+}
+
+.nvs-sp-foto {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #f1ede4;
+  color: var(--lc-tinta-3);
+}
+
+.nvs-sp-foto img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.nvs-sp-item__texto {
+  display: grid;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nvs-sp-item__titulo {
+  font-size: 16px;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+.nvs-sp-item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  color: var(--lc-tinta-2);
+  font-size: 13px;
+}
+
+.nvs-sp-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(60, 45, 25, 0.06);
+  color: var(--lc-tinta-2);
+  font-size: 12.5px;
+}
+
+.nvs-sp-chip--forte {
+  background: rgba(10, 92, 255, 0.09);
+  color: var(--lc-azul-tinta);
+  font-weight: 650;
+}
+
+.nvs-sp-item__erro {
+  color: #b42318;
+  font-size: 13px;
+}
+
+.nvs-sp-contagem {
+  flex: none;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: #e3edff;
+  color: #1f4fd1;
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.nvs-sp-contagem--zero {
+  background: #efebe2;
+  color: #5e594f;
+}
+
+.nvs-sp-seta {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: var(--lc-tinta-3);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: rotate 0.3s var(--lc-chega);
+}
+
+.nvs-sp-item--aberto .nvs-sp-seta {
+  rotate: 180deg;
+}
+
+.nvs-sp-item__corpo {
+  display: grid;
+  gap: 12px;
+  padding: 0 18px 18px 94px;
+  animation: nvs-lc-entra 0.35s var(--lc-chega);
+}
+
+/* ── Campanhas ─────────────────────────────────────────────────────────── */
+
+.nvs-sp-camps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nvs-sp-camp {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.1fr) minmax(0, 0.6fr) minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: #fbf9f4;
+  box-shadow: inset 0 0 0 1px var(--lc-fio);
+}
+
+.nvs-sp-camp--melhor {
+  background: #f3f8ff;
+  box-shadow: inset 0 0 0 1.5px rgba(10, 92, 255, 0.45);
+}
+
+.nvs-sp-camp__nome {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nvs-sp-camp__nome strong {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.nvs-sp-camp__nome > span {
+  color: var(--lc-tinta-2);
+  font-size: 12.5px;
+}
+
+.nvs-sp-selo {
+  justify-self: start;
+  margin-top: 3px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--lc-azul);
+  color: #fff;
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 650;
+}
+
+.nvs-sp-camp__preco,
+.nvs-sp-camp__desc,
+.nvs-sp-camp__margem {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nvs-sp-rotulo {
+  color: var(--lc-tinta-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.nvs-sp-camp b {
+  font-size: 16px;
+  font-weight: 680;
+  letter-spacing: -0.015em;
+}
+
+.nvs-sp-camp b small {
+  margin-left: 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.nvs-sp-posi {
+  color: #1d7a43;
+}
+
+.nvs-sp-neg {
+  color: #b42318;
+}
+
+.nvs-sp-nada {
+  color: var(--lc-tinta-3);
+}
+
+.nvs-sp-faixa {
+  color: var(--lc-tinta-3);
+  font-size: 11.5px;
+}
+
+.nvs-sp-campo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 120px;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--lc-fio-forte);
+  color: var(--lc-tinta-2);
+  font-size: 13px;
+  transition: box-shadow 0.2s ease;
+}
+
+.nvs-sp-campo:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--lc-azul),
+    var(--lc-anel);
+}
+
+.nvs-sp-campo input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--lc-tinta);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 680;
+  text-align: right;
+  outline: none;
+}
+
+.nvs-sp-aplicar {
+  height: 40px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--lc-azul);
+  color: #fff;
+  font-size: 14.5px;
+  font-weight: 650;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 0.2s ease,
+    scale 0.15s ease,
+    box-shadow 0.2s ease;
+}
+
+.nvs-sp-aplicar:hover:not(:disabled) {
+  background: var(--lc-azul-tinta);
+}
+
+.nvs-sp-aplicar:active:not(:disabled) {
+  scale: 0.97;
+}
+
+.nvs-sp-aplicar:focus-visible {
+  box-shadow: var(--lc-anel);
+}
+
+.nvs-sp-aplicar:disabled {
+  background: #c9c3b6;
+  cursor: not-allowed;
+}
+
+.nvs-sp-aplicar[aria-busy='true'] {
+  cursor: progress;
+}
+
+.nvs-sp-nota {
+  margin: 0;
+  color: var(--lc-tinta-2);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.nvs-sp-link {
+  justify-self: start;
+  color: var(--lc-azul-tinta);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.nvs-sp-link:hover {
+  text-decoration: underline;
+}
+
+.nvs-sp-aviso {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: #fde8e6;
+  color: #b42318;
+  font-size: 14px;
+}
+
+.nvs-sp-aviso--topo {
+  margin-top: 24px;
+}
+
+/* ── Larguras ─────────────────────────────────────────────────────────── */
+
+@media (max-width: 1099px) {
+  .nvs-sp-item__corpo {
+    padding-left: 18px;
+  }
+
+  .nvs-sp-camp {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .nvs-sp-camp__nome {
+    grid-column: 1 / -1;
+  }
+
+  .nvs-sp-aplicar {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 719px) {
+  .nvs-sp-item__topo {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .nvs-sp-foto {
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+  }
+
+  .nvs-sp-item__texto {
+    flex-basis: calc(100% - 64px);
+  }
+
+  .nvs-sp-contagem {
+    margin-left: 64px;
+  }
+
+  .nvs-sp-camp {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .nvs-sp-camp__desc {
+    display: none;
+  }
+}
