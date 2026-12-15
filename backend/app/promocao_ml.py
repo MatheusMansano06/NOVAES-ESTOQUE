@@ -1,10 +1,11 @@
 """Status de promoção por anúncio do Mercado Livre: transições, candidatas e rotina horária."""
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from app.agentes import ENVIOS_EM_PARALELO, _buscar_promocoes_ml, _tem_promocao
+from app.agentes import ENVIOS_EM_PARALELO, TIPOS_QUE_NAO_SAO_PROMOCAO, _buscar_promocoes_ml, _tem_promocao
 from app.integracoes.mercado_livre import ml
 from app.models import MercadoLivreItemCache, MLPromocaoStatus
 from database import SessionLocal
@@ -12,6 +13,9 @@ from database import SessionLocal
 CAMPOS_CANDIDATA = ("id", "type", "name", "finish_date", "price", "original_price",
                     "suggested_discounted_price", "min_discounted_price", "max_discounted_price",
                     "meli_percentage")
+
+
+_rodando = threading.Lock()  # uma verificação em massa por vez (agendada ou manual)
 
 
 def _lista(resposta: Any) -> List[dict]:
@@ -25,7 +29,9 @@ def _validas(resposta: Any) -> List[dict]:
 
 def candidatas(resposta: Any) -> List[dict]:
     return [{campo: p.get(campo) for campo in CAMPOS_CANDIDATA}
-            for p in _lista(resposta) if str(p.get("status") or "").lower() == "candidate"]
+            for p in _lista(resposta)
+            if str(p.get("status") or "").lower() == "candidate"
+            and str(p.get("type") or "").upper() not in TIPOS_QUE_NAO_SAO_PROMOCAO]
 
 
 def registrar(db, item_id: str, resposta: Optional[Any], agora: datetime) -> MLPromocaoStatus:
@@ -53,6 +59,15 @@ def registrar(db, item_id: str, resposta: Optional[Any], agora: datetime) -> MLP
 
 
 def verificar_todos() -> Dict[str, Any]:
+    if not _rodando.acquire(blocking=False):
+        return {"verificados": 0, "sem_promocao": 0, "erros": ["verificação já em andamento"]}
+    try:
+        return _verificar_todos()
+    finally:
+        _rodando.release()
+
+
+def _verificar_todos() -> Dict[str, Any]:
     token = ml.get_access_token()
     if not token:
         return {"verificados": 0, "sem_promocao": 0, "erros": ["mercado_livre: sem autorização"]}

@@ -82,6 +82,28 @@ def test_candidatas_filtra_status():
                          "max_discounted_price", "meli_percentage"}
 
 
+def test_candidatas_exclui_desconto_proprio():
+    resposta = [
+        {"type": "PRICE_DISCOUNT", "status": "candidate", "price": 0},
+        {"id": "C1", "type": "DEAL", "status": "candidate"},
+    ]
+    assert [c["id"] for c in promocao_ml.candidatas(resposta)] == ["C1"]
+
+
+def test_verificar_todos_simultaneo_retorna_sem_chamar_ml(monkeypatch):
+    chamadas = []
+    monkeypatch.setattr(promocao_ml.ml, "get_access_token", lambda: chamadas.append(1) or "token")
+    assert promocao_ml._rodando.acquire(blocking=False)
+    try:
+        r = promocao_ml.verificar_todos()
+    finally:
+        promocao_ml._rodando.release()
+    assert r == {"verificados": 0, "sem_promocao": 0, "erros": ["verificação já em andamento"]}
+    assert chamadas == []
+    assert promocao_ml._rodando.acquire(blocking=False)  # lock liberado após uso normal
+    promocao_ml._rodando.release()
+
+
 def test_verificar_todos_so_ativos(monkeypatch, db):
     db.add_all([MercadoLivreItemCache(item_id="MLBPROMO1", status="active", sku="A"),
                 MercadoLivreItemCache(item_id="MLBPROMO2", status="paused", sku="P")])

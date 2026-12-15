@@ -530,7 +530,7 @@ interface CandidatoPromo {
 }
 
 // Tipos de promoção em que o vendedor define o preço de oferta (deal_price).
-export const PROMO_TIPOS_COM_PRECO =new Set(['DEAL', 'PRICE_DISCOUNT', 'DOD', 'LIGHTNING', 'PRE_NEGOTIATED'])
+export const PROMO_TIPOS_COM_PRECO = new Set(['DEAL', 'PRICE_DISCOUNT', 'DOD', 'LIGHTNING', 'PRE_NEGOTIATED', 'SELLER_CAMPAIGN'])
 
 const rotuloTipoPromo = (t: string): string => {
   switch (t) {

@@ -2757,7 +2757,7 @@ class MLIntegration:
 
     # ---------- Central de Promoções (seller-promotions) ----------
     # Tipos que exigem o vendedor definir um preço de oferta (deal_price).
-    PROMO_TIPOS_COM_PRECO = {"DEAL", "PRICE_DISCOUNT", "DOD", "LIGHTNING", "PRE_NEGOTIATED"}
+    PROMO_TIPOS_COM_PRECO = {"DEAL", "PRICE_DISCOUNT", "DOD", "LIGHTNING", "PRE_NEGOTIATED", "SELLER_CAMPAIGN"}
 
     def beneficio_tarifa_item(self, item_id: str) -> Optional[float]:
         """Bônus de tarifa que o ML concede quando o item está numa promoção ativa.

@@ -75,7 +75,12 @@ async def ml_sem_promocao(request: Request):
 
 async def ml_sem_promocao_verificar(request: Request):
     """POST /api/ml/sem-promocao/verificar — dispara a verificação em segundo plano."""
-    threading.Thread(target=lambda: promocao_ml.verificar_todos(), daemon=True).start()
+    def rodar():
+        try:
+            promocao_ml.verificar_todos()
+        except Exception:
+            logging.exception("verificação de promoções falhou")
+    threading.Thread(target=rodar, daemon=True).start()
     return JSONResponse({"ok": True})
 
 

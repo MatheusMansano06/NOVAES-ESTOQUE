@@ -4,9 +4,9 @@ import { PROMO_TIPOS_COM_PRECO } from './AnunciosMercadoLivre'
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://127.0.0.1:8000'
 
 interface Candidata {
-  id: string
+  id: string | null
   type: string
-  name: string
+  name: string | null
   finish_date?: string | null
   price?: number | null
   original_price?: number | null
@@ -66,8 +66,8 @@ const lerImposto = (): number => {
 }
 
 function margem(preco: number, item: ItemSemPromo, bonus: number, imposto: number): number | null {
-  if (item.custo == null) return null
-  return preco - (preco * (item.tarifa_pct ?? 0) / 100 + (item.tarifa_fixo ?? 0)) - (item.frete_custo ?? 0) - item.custo - preco * imposto / 100 + bonus
+  if (item.custo == null || item.tarifa_pct == null || item.frete_custo == null) return null
+  return preco - (preco * item.tarifa_pct / 100 + (item.tarifa_fixo ?? 0)) - item.frete_custo - item.custo - preco * imposto / 100 + bonus
 }
 
 const clamp = (v: number, min?: number | null, max?: number | null) => {
@@ -77,10 +77,21 @@ const clamp = (v: number, min?: number | null, max?: number | null) => {
   return r
 }
 
-const precoPadrao = (c: Candidata): number => {
-  const base = c.suggested_discounted_price ?? c.price ?? 0
-  return clamp(base, c.min_discounted_price, c.max_discounted_price)
+// ML manda price=0 nas candidatas: só vale valor positivo.
+const pos = (v?: number | null): number | null => (v != null && v > 0 ? v : null)
+
+const precoBase = (c: Candidata): number | null =>
+  pos(c.suggested_discounted_price) ?? pos(c.price) ?? pos(c.max_discounted_price)
+
+const precoPadrao = (c: Candidata): number | null => {
+  const base = precoBase(c)
+  return base == null ? null : clamp(base, c.min_discounted_price, c.max_discounted_price)
 }
+
+// Cupom não muda o preço do anúncio (o vendedor paga o cupom).
+const ehCupom = (c: Candidata) => c.type === 'SELLER_COUPON_CAMPAIGN'
+
+const chave = (c: Candidata, i: number) => (c.id ? `${c.type}:${c.id}` : `${c.type}#${i}`)
 
 const parsePreco = (s: string): number => Number(String(s).replace(',', '.'))
 
@@ -90,24 +101,25 @@ function LinhaCampanha({ item, c, imposto, preco, onPreco, onAplicar, aplicando 
   item: ItemSemPromo
   c: Candidata
   imposto: number
-  preco: number
+  preco: number | null
   onPreco?: (v: string) => void
   onAplicar: () => void
   aplicando: boolean
 }) {
   const editavel = PROMO_TIPOS_COM_PRECO.has(c.type)
-  const m = margem(preco, item, bonusDe(c), imposto)
-  const desc = item.preco_cheio > 0 ? (1 - preco / item.preco_cheio) * 100 : 0
+  const cupom = ehCupom(c)
+  const m = preco != null ? margem(preco, item, bonusDe(c), imposto) : null
+  const desc = preco != null && item.preco_cheio > 0 ? (1 - preco / item.preco_cheio) * 100 : 0
   return (
     <tr style={{ borderTop: '1px solid #f0f2f5' }}>
-      <td style={{ padding: '.4rem .5rem', fontWeight: 600, color: '#1d2939' }}>{c.name}</td>
+      <td style={{ padding: '.4rem .5rem', fontWeight: 600, color: '#1d2939' }}>{c.name ?? c.type}</td>
       <td style={{ padding: '.4rem .5rem' }}>
         {editavel && onPreco ? (
           <span style={{ display: 'inline-flex', flexDirection: 'column', gap: 2 }}>
             <input
-              type="text" inputMode="decimal" defaultValue={preco.toFixed(2)}
+              type="text" inputMode="decimal" defaultValue={preco != null ? preco.toFixed(2) : ''}
               onChange={e => onPreco(e.target.value)}
-              aria-label={`Preço na campanha ${c.name}`}
+              aria-label={`Preço na campanha ${c.name ?? c.type}`}
               style={{ width: 80, padding: '.3rem .45rem', border: '1px solid #cfd8dc', borderRadius: 6, fontWeight: 700, textAlign: 'right', fontSize: '.85rem' }}
             />
             {(c.min_discounted_price != null || c.max_discounted_price != null) && (
@@ -118,16 +130,18 @@ function LinhaCampanha({ item, c, imposto, preco, onPreco, onAplicar, aplicando 
               </span>
             )}
           </span>
-        ) : brl(preco)}
+        ) : preco != null ? brl(preco) : <span style={{ color: '#98a2b3' }}>—</span>}
       </td>
-      <td style={{ padding: '.4rem .5rem', color: '#475467' }}>{desc > 0 ? `-${desc.toFixed(0)}%` : '--'}</td>
+      <td style={{ padding: '.4rem .5rem', color: '#475467' }}>{cupom ? 'cupom' : desc > 0 ? `-${desc.toFixed(0)}%` : '--'}</td>
       <td style={{ padding: '.4rem .5rem', fontWeight: 700, color: m != null && m < 0 ? '#c62828' : '#067647' }}>
-        {m == null ? <span style={{ color: '#98a2b3' }}>—</span> : `${brl(m)} (${preco > 0 ? ((m / preco) * 100).toFixed(0) : 0}%)`}
+        {m == null || preco == null ? <span style={{ color: '#98a2b3' }}>—</span> : `${brl(m)} (${((m / preco) * 100).toFixed(0)}%)`}
+        {cupom && m != null && <div style={{ fontWeight: 400, fontSize: '.66rem', color: '#98a2b3' }}>sem o desconto do cupom</div>}
       </td>
       <td style={{ padding: '.4rem .5rem', textAlign: 'right' }}>
         <button
-          onClick={onAplicar} disabled={aplicando}
-          style={{ padding: '.35rem .8rem', background: aplicando ? '#98a2b3' : '#3483fa', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, fontSize: '.8rem', cursor: aplicando ? 'wait' : 'pointer' }}
+          onClick={onAplicar} disabled={aplicando || !c.id}
+          title={!c.id ? 'Campanha sem id: não dá para inscrever por aqui' : undefined}
+          style={{ padding: '.35rem .8rem', background: aplicando || !c.id ? '#98a2b3' : '#3483fa', color: '#fff', border: 'none', borderRadius: 6, fontWeight: 700, fontSize: '.8rem', cursor: aplicando ? 'wait' : !c.id ? 'not-allowed' : 'pointer' }}
         >
           {aplicando ? 'Aplicando…' : 'Aplicar'}
         </button>
@@ -148,39 +162,41 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
   const [aplicandoId, setAplicandoId] = useState<string | null>(null)
   const [erro, setErro] = useState('')
 
-  const precoDe = (c: Candidata): number => {
+  const precoDe = (c: Candidata, k: string): number | null => {
+    if (ehCupom(c)) return item.preco_cheio
     if (PROMO_TIPOS_COM_PRECO.has(c.type)) {
-      const e = editados[c.id]
+      const e = editados[k]
       const v = e != null ? parsePreco(e) : NaN
       return Number.isFinite(v) && v > 0 ? v : precoPadrao(c)
     }
-    return c.price ?? c.suggested_discounted_price ?? 0
+    return precoBase(c)
   }
 
   const ordenadas = useMemo(
     () => [...item.candidatas].sort((a, b) => {
-      const pa = PROMO_TIPOS_COM_PRECO.has(a.type) ? precoPadrao(a) : (a.price ?? a.suggested_discounted_price ?? 0)
-      const pb = PROMO_TIPOS_COM_PRECO.has(b.type) ? precoPadrao(b) : (b.price ?? b.suggested_discounted_price ?? 0)
-      const ma = margem(pa, item, bonusDe(a), imposto) ?? -Infinity
-      const mb = margem(pb, item, bonusDe(b), imposto) ?? -Infinity
+      const preco = (c: Candidata) => (ehCupom(c) ? item.preco_cheio : PROMO_TIPOS_COM_PRECO.has(c.type) ? precoPadrao(c) : precoBase(c))
+      const mg = (c: Candidata) => { const p = preco(c); return p == null ? null : margem(p, item, bonusDe(c), imposto) }
+      const ma = mg(a), mb = mg(b)
+      if (ma == null || mb == null) return ma == null && mb == null ? 0 : ma == null ? 1 : -1
       return mb - ma
     }),
     [item, imposto],
   )
 
-  const aplicar = async (c: Candidata) => {
+  const aplicar = async (c: Candidata, k: string) => {
+    if (!c.id) return
     let deal_price: number | undefined
     if (PROMO_TIPOS_COM_PRECO.has(c.type)) {
-      const v = precoDe(c)
+      const v = precoDe(c, k)
       if (!v || v <= 0) { setErro('Informe um preço de oferta válido'); return }
       if (c.min_discounted_price != null && v < c.min_discounted_price) { setErro(`Preço abaixo do mínimo permitido (${brl(c.min_discounted_price)})`); return }
       if (c.max_discounted_price != null && v > c.max_discounted_price) { setErro(`Preço acima do máximo permitido (${brl(c.max_discounted_price)})`); return }
       deal_price = v
     }
     const txt = deal_price != null ? ` por ${brl(deal_price)}` : ''
-    if (!window.confirm(`Adicionar "${item.titulo}" à campanha "${c.name}"${txt}?\n\nIsso altera o anúncio no Mercado Livre.`)) return
+    if (!window.confirm(`Adicionar "${item.titulo}" à campanha "${c.name ?? c.type}"${txt}?\n\nIsso altera o anúncio no Mercado Livre.`)) return
     setErro('')
-    setAplicandoId(c.id)
+    setAplicandoId(k)
     try {
       const r = await fetch(`${API_BASE}/api/ml/promocoes/itens/${encodeURIComponent(item.item_id)}/inscrever`, {
         method: 'POST',
@@ -236,15 +252,18 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
                   </tr>
                 </thead>
                 <tbody>
-                  {ordenadas.map(c => (
-                    <LinhaCampanha
-                      key={c.id} item={item} c={c} imposto={imposto}
-                      preco={precoDe(c)}
-                      onPreco={PROMO_TIPOS_COM_PRECO.has(c.type) ? v => setEditados(p => ({ ...p, [c.id]: v })) : undefined}
-                      onAplicar={() => aplicar(c)}
-                      aplicando={aplicandoId === c.id}
-                    />
-                  ))}
+                  {ordenadas.map((c, i) => {
+                    const k = chave(c, i)
+                    return (
+                      <LinhaCampanha
+                        key={k} item={item} c={c} imposto={imposto}
+                        preco={precoDe(c, k)}
+                        onPreco={PROMO_TIPOS_COM_PRECO.has(c.type) ? v => setEditados(p => ({ ...p, [k]: v })) : undefined}
+                        onAplicar={() => aplicar(c, k)}
+                        aplicando={aplicandoId === k}
+                      />
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -278,8 +297,10 @@ export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
       if (!r.ok || d.erro) throw new Error(d.erro || `Erro ${r.status}`)
       setDados(d as Resposta)
       setErro('')
+      return d as Resposta
     } catch (e) {
       setErro('Não foi possível carregar: ' + String(e instanceof Error ? e.message : e))
+      return null
     } finally {
       setCarregando(false)
     }
@@ -292,11 +313,24 @@ export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
 
   const verificarAgora = async () => {
     setVerificando(true)
+    const antes = dados?.verificado_em ?? null
     try {
       const r = await fetch(`${API_BASE}/api/ml/sem-promocao/verificar`, { method: 'POST' })
       if (!r.ok) throw new Error(`Erro ${r.status}`)
-      // Roda em segundo plano no backend: recarrega depois de 30 s.
-      timer.current = window.setTimeout(async () => { await carregar(); setVerificando(false) }, 30000)
+      // Roda em segundo plano no backend (mais de 1 min): consulta a cada 10 s até o verificado_em mudar, no máximo ~3 min.
+      let tentativas = 0
+      const checar = async () => {
+        const d = await carregar()
+        tentativas += 1
+        if (d && d.verificado_em !== antes) { setVerificando(false); return }
+        if (tentativas >= 18) {
+          setErro('A verificação ainda não terminou (ou falhou), tente recarregar em alguns minutos.')
+          setVerificando(false)
+          return
+        }
+        timer.current = window.setTimeout(checar, 10000)
+      }
+      timer.current = window.setTimeout(checar, 10000)
     } catch (e) {
       setErro('Falha ao iniciar a verificação: ' + String(e instanceof Error ? e.message : e))
       setVerificando(false)
@@ -341,7 +375,7 @@ export function SemPromocaoML({ onTotal }: { onTotal?: (n: number) => void }) {
           onClick={verificarAgora} disabled={verificando}
           style={{ padding: '.4rem .9rem', background: '#f0f0f0', border: '1px solid #ddd', borderRadius: 6, fontWeight: 600, fontSize: '.82rem', cursor: verificando ? 'wait' : 'pointer' }}
         >
-          {verificando ? 'Verificando… (recarrega em 30 s)' : 'Verificar agora'}
+          {verificando ? 'Verificando…' : 'Verificar agora'}
         </button>
       </div>
 
