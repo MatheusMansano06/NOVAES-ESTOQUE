@@ -16,6 +16,7 @@ import { EstoqueEmbalagens } from './components/EstoqueEmbalagens'
 import { ConferenciaNcm } from './components/ConferenciaNcm'
 import { PaginaClassificacaoTipos, PaginaFiscalMlOlist } from './components/DashboardProdutos'
 import { CalculadoraTikTok } from './components/CalculadoraTikTok'
+import { SemPromocaoML } from './components/SemPromocaoML'
 import { CentralDevolucoes } from './central/CentralDevolucoes'
 import { type Platform } from './components/PlataformaSelecao'
 import { HubNVS, type DestinoHub, type OperadorHub } from './components/HubNVS'
@@ -95,7 +96,7 @@ interface ProdutoEstoque {
   }>
 }
 
-type Pagina = 'bemvindo' | 'inicial' | 'conferencia' | 'produtos_nota' | 'relacionamento_produto' | 'fornecedores' | 'full-operacoes' | 'anuncios' | 'notas-fiscais' | 'operadores' | 'garimpador' | 'lista-compra' | 'radar-full' | 'estoque-embalagens' | 'central-devolucoes' | 'conferencia-ncm' | 'classificacao-tipos' | 'fiscal-ml-olist' | 'divergencia-dimensoes' | 'negociacao-shopee' | 'calculadora-tiktok'
+type Pagina = 'bemvindo' | 'inicial' | 'conferencia' | 'produtos_nota' | 'relacionamento_produto' | 'fornecedores' | 'full-operacoes' | 'anuncios' | 'notas-fiscais' | 'operadores' | 'garimpador' | 'lista-compra' | 'radar-full' | 'estoque-embalagens' | 'central-devolucoes' | 'conferencia-ncm' | 'classificacao-tipos' | 'fiscal-ml-olist' | 'divergencia-dimensoes' | 'negociacao-shopee' | 'calculadora-tiktok' | 'sem-promocao-ml'
 
 interface Divergencia {
   item_id: number
@@ -219,6 +220,13 @@ function App() {
   // Estados de navegação
   const [operadorSessao, setOperadorSessaoState] = useState<OperadorSessao | null>(() => getOperadorSessao())
   const [pagina, setPagina] = useState<Pagina>('inicial')
+  const [totalSemPromo, setTotalSemPromo] = useState<number | undefined>(undefined)
+  useEffect(() => {
+    fetch(`${API_BASE}/api/ml/sem-promocao`, { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (d && Array.isArray(d.itens)) setTotalSemPromo(d.itens.length) })
+      .catch(() => {})
+  }, [])
   // Fixa no ML: o Hub não tem mais seleção de plataforma (o 'platform-tab' antigo
   // do localStorage deixava PCs presos no painel da Shopee).
   const platform = 'ml' as Platform
@@ -1653,6 +1661,7 @@ function App() {
         { key: 'devolucoes', label: 'Devoluções', icon: 'sync', active: pagina === 'central-devolucoes', onClick: () => setPagina('central-devolucoes') },
         { key: 'notas', label: 'Entrada de Produtos', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
         { key: 'full-sep', label: 'Separação FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
+        { key: 'sem-promo', label: 'Sem Promoção ML', icon: 'megaphone', badge: totalSemPromo, active: pagina === 'sem-promocao-ml', onClick: () => setPagina('sem-promocao-ml') },
       ],
     },
   ]
@@ -3022,6 +3031,15 @@ function App() {
       'Calculadora TikTok Shop',
       'Rentabilidade por produto: taxas sobre o valor total da venda, preço mínimo e preço ideal.',
       <CalculadoraTikTok />
+    )
+  }
+
+  // ===== SEM PROMOÇÃO ML =====
+  if (pagina === 'sem-promocao-ml') {
+    return renderComShell(
+      'Sem Promoção ML',
+      'Anúncios ativos fora de qualquer campanha — escolha a melhor e aplique.',
+      <SemPromocaoML onTotal={setTotalSemPromo} />
     )
   }
 
