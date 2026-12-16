@@ -148,6 +148,7 @@ export function ListaCompraNova({ onVoltar }: { onVoltar: () => void }) {
   const [categoria, setCategoria] = useState('')
   const [soComprar, setSoComprar] = useState(true)
   const [busca, setBusca] = useState('')
+  const [ordenar, setOrdenar] = useState<'curva' | 'quantidade'>('curva')
 
   const idBase = useId()
   const temLista = useRef(false)
@@ -238,12 +239,17 @@ export function ListaCompraNova({ onVoltar }: { onVoltar: () => void }) {
   }, [daCurva])
 
   // Dentro de cada grupo vale a ordem de `linhas` (curva A→C, faturamento).
-  const grupos = useMemo(() => {
+  // "Mais precisa primeiro" junta tudo numa lista só, da maior quantidade a comprar para a menor.
+  const grupos = useMemo((): [string, Linha[]][] => {
+    if (ordenar === 'quantidade') {
+      const ls = [...visiveis].sort((a, b) => aComprar(b) - aComprar(a))
+      return ls.length ? [['Do que mais precisa ao que menos precisa', ls]] : []
+    }
     const mapa = new Map<string, Linha[]>()
     for (const c of categoriasPorPrioridade) mapa.set(c, [])
     for (const l of visiveis) mapa.get(l.categoria || SEM_CATEGORIA)?.push(l)
     return [...mapa].filter(([, ls]) => ls.length > 0)
-  }, [categoriasPorPrioridade, visiveis])
+  }, [categoriasPorPrioridade, visiveis, ordenar])
 
   const totalComprar = somaComprar(visiveis)
   const precisam = visiveis.filter((l) => aComprar(l) > 0).length
@@ -492,6 +498,13 @@ export function ListaCompraNova({ onVoltar }: { onVoltar: () => void }) {
                         {c}
                       </option>
                     ))}
+                </select>
+              </label>
+              <label className="nvs-lc-ordem">
+                <span className="nvs-lc-sr">Ordem da lista</span>
+                <select value={ordenar} onChange={(e) => setOrdenar(e.target.value as 'curva' | 'quantidade')}>
+                  <option value="curva">Ordem: curva e faturamento</option>
+                  <option value="quantidade">Ordem: mais precisa primeiro</option>
                 </select>
               </label>
               <label className="nvs-lc-chave">
