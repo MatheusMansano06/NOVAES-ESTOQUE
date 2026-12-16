@@ -707,6 +707,60 @@ class ShopeeAPI:
             page += 1
         return {"precos": precos}
 
+    def itens_da_promocao(self, discount_id: int) -> set:
+        """item_id de todo anúncio dentro de UMA campanha de desconto."""
+        ids, page = set(), 1
+        while True:
+            resp = self.chamar("/api/v2/discount/get_discount", {
+                "discount_id": discount_id, "page_no": page, "page_size": 50,
+            })
+            if resp.get("error"):
+                raise RuntimeError(f"Shopee get_discount {discount_id}: {resp.get('message') or resp.get('error')}")
+            corpo = resp.get("response") or {}
+            itens = corpo.get("item_list") or []
+            ids.update(str(i.get("item_id")) for i in itens)
+            if not corpo.get("more") or not itens:
+                return ids
+            page += 1
+
+    def itens_ativos(self) -> list:
+        """Todo anúncio NORMAL (ativo) com nome, SKU, preço, estoque e foto."""
+        item_ids, offset = [], 0
+        while True:
+            resp = self.chamar("/api/v2/product/get_item_list", {
+                "offset": offset, "page_size": 100, "item_status": ["NORMAL"],
+            })
+            if resp.get("error"):
+                raise RuntimeError(f"Shopee get_item_list: {resp.get('message') or resp.get('error')}")
+            corpo = resp.get("response") or {}
+            pagina = [it.get("item_id") for it in (corpo.get("item") or []) if it.get("item_id")]
+            item_ids.extend(pagina)
+            if not corpo.get("has_next_page") or not pagina:
+                break
+            offset = corpo.get("next_offset", offset + len(pagina))
+
+        itens = []
+        for i in range(0, len(item_ids), 50):
+            resp = self.chamar("/api/v2/product/get_item_base_info", {
+                "item_id_list": ",".join(str(x) for x in item_ids[i:i + 50]),
+            })
+            if resp.get("error"):
+                raise RuntimeError(f"Shopee get_item_base_info: {resp.get('message') or resp.get('error')}")
+            for it in (resp.get("response") or {}).get("item_list") or []:
+                preco = ((it.get("price_info") or [{}])[0] or {}).get("current_price")
+                fotos = (it.get("image") or {}).get("image_url_list") or []
+                itens.append({
+                    "id": str(it.get("item_id")),
+                    "nome": it.get("item_name") or "",
+                    "sku": it.get("item_sku") or "",
+                    "preco": preco,
+                    "estoque": ((it.get("stock_info_v2") or {}).get("summary_info") or {}).get("total_available_stock"),
+                    "foto": fotos[0] if fotos else None,
+                    "variacoes": bool(it.get("has_model")),
+                    "link": f"https://seller.shopee.com.br/portal/product/{it.get('item_id')}",
+                })
+        return itens
+
     @staticmethod
     def _separar_estoque(info: Dict[str, Any]) -> Dict[str, int]:
         """seller_stock é o estoque do lojista; shopee_stock é o Full/FBS."""

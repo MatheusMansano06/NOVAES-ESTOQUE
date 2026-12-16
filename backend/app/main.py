@@ -10,7 +10,7 @@ from starlette.staticfiles import StaticFiles
 from app import seguranca
 from app.central.routes import rotas as rotas_central
 from app.jobs import iniciar_scheduler
-from app.rotas import acesso, agentes, compras, embalagens, inbound, mercado_livre, notas_fiscais, olist, shopee
+from app.rotas import acesso, agentes, compras, embalagens, inbound, mercado_livre, notas_fiscais, olist, sem_desconto, shopee
 
 routes = [
     *acesso.rotas,
@@ -19,6 +19,7 @@ routes = [
     *mercado_livre.rotas,
     *olist.rotas,
     *shopee.rotas,
+    *sem_desconto.rotas,
     *embalagens.rotas,
     *compras.rotas,
     *rotas_central,  # /api/central/* — Central de Devoluções

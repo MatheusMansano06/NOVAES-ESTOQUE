@@ -1712,7 +1712,7 @@ function App() {
         { key: 'notas', label: 'Entrada de Produtos', icon: 'receipt', badge: notas.length, active: pagina === 'notas-fiscais', onClick: () => setPagina('notas-fiscais') },
         { key: 'full-sep', label: 'Separação FULL', icon: 'box', badge: inboundsAtivos.length + divergencias.length, active: pagina === 'full-operacoes', onClick: () => setPagina('full-operacoes') },
         { key: 'lista-compra', label: 'Lista de Compra', icon: 'cart', active: pagina === 'lista-compra', onClick: () => setPagina('lista-compra') },
-        { key: 'sem-promo', label: 'Sem Promoção ML', icon: 'megaphone', badge: totalSemPromo, active: pagina === 'sem-promocao-ml', onClick: () => setPagina('sem-promocao-ml') },
+        { key: 'sem-promo', label: 'Sem Promoção', icon: 'megaphone', badge: totalSemPromo, active: pagina === 'sem-promocao-ml', onClick: () => setPagina('sem-promocao-ml') },
       ],
     },
   ]
