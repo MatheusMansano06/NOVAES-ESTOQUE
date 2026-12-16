@@ -66,7 +66,7 @@ const FERRAMENTAS: { destino: DestinoHub; titulo: string; icone: ReactNode }[] =
   { destino: 'notas-fiscais', titulo: 'Entrada de Produtos', icone: <IconeEntrada /> },
   { destino: 'full-operacoes', titulo: 'Separação FULL', icone: <IconeSeparacao /> },
   { destino: 'lista-compra', titulo: 'Lista de Compra', icone: <IconeListaCompra /> },
-  { destino: 'sem-promocao-ml', titulo: 'Sem Promoção ML', icone: <IconeSemPromocao /> },
+  { destino: 'sem-promocao-ml', titulo: 'Sem Promoção', icone: <IconeSemPromocao /> },
 ]
 
 // Círculo de cada operador: tons suaves, fixos pelo id (o mesmo nome tem sempre a mesma cor).

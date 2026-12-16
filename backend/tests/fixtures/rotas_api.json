@@ -975,6 +975,20 @@
   "shopee_webhook"
  ],
  [
+  "/api/shopee/sem-desconto",
+  [
+   "GET"
+  ],
+  "canal_sem_desconto"
+ ],
+ [
+  "/api/tiktok/sem-desconto",
+  [
+   "GET"
+  ],
+  "canal_sem_desconto"
+ ],
+ [
   "/api/embalagens",
   [
    "GET",

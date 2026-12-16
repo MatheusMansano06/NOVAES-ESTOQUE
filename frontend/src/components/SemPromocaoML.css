@@ -756,3 +756,39 @@
     font-size: 20px;
   }
 }
+
+/* Seletor de marketplace na barra (ML / Shopee / TikTok). */
+.nvs-sp-canais {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(60, 45, 25, 0.06);
+}
+
+.nvs-sp-canais button {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--lc-tinta-2);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nvs-sp-canais button[aria-pressed='true'] {
+  background: #fff;
+  color: var(--lc-tinta, inherit);
+  box-shadow: 0 1px 3px rgba(60, 45, 25, 0.15);
+}
+
+.nvs-sp-canais button:focus-visible {
+  outline: 2px solid var(--lc-azul-tinta);
+  outline-offset: 2px;
+}
+
+.nvs-sp-item__topo--fixo {
+  cursor: default;
+}

@@ -483,6 +483,193 @@ function CartaoItem({ item, imposto, aberto, onToggle, onAplicado }: {
   )
 }
 
+type Canal = 'ml' | 'shopee' | 'tiktok'
+const CANAIS: { id: Canal; nome: string }[] = [
+  { id: 'ml', nome: 'Mercado Livre' },
+  { id: 'shopee', nome: 'Shopee' },
+  { id: 'tiktok', nome: 'TikTok Shop' },
+]
+
+interface ItemCanal {
+  id: string
+  nome: string
+  sku: string
+  preco: number | null
+  estoque: number | null
+  foto: string | null
+  variacoes: boolean
+  link: string | null
+}
+
+interface RespostaCanal {
+  verificado_em: string
+  total_ativos: number
+  campanhas: number
+  itens: ItemCanal[]
+}
+
+// Shopee e TikTok não têm central de campanhas oferecidas como o ML: o desconto é a loja que cria.
+// Então a lista é só quem está ativo e fora de toda campanha de desconto em andamento.
+function SemDescontoCanal({ canal, barra }: { canal: Exclude<Canal, 'ml'>; barra: (direita: React.ReactNode) => React.ReactNode }) {
+  const [dados, setDados] = useState<RespostaCanal | null>(null)
+  const [carregando, setCarregando] = useState(true)
+  const [erro, setErro] = useState('')
+  const [soEstoque, setSoEstoque] = useState(true)
+  const reduzir = useReducedMotion()
+  const nome = CANAIS.find(c => c.id === canal)!.nome
+
+  const carregar = useCallback(async (forcar = false) => {
+    setCarregando(true)
+    try {
+      const r = await fetch(`${API_BASE}/api/${canal}/sem-desconto${forcar ? '?forcar=1' : ''}`, { cache: 'no-store' })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok || d.erro) throw new Error(d.erro || `Erro ${r.status}`)
+      setDados(d as RespostaCanal)
+      setErro('')
+    } catch (e) {
+      setErro('Não foi possível consultar: ' + String(e instanceof Error ? e.message : e))
+    } finally {
+      setCarregando(false)
+    }
+  }, [canal])
+
+  useEffect(() => { carregar() }, [carregar])
+
+  const direita = (
+    <div className="nvs-lc-barra__fim">
+      {dados && <span className="nvs-lc-barra__hora">Consultado {ha(dados.verificado_em)}</span>}
+      <button type="button" className="nvs-lc-atualizar" onClick={() => carregar(true)}
+        disabled={carregando} aria-busy={carregando || undefined}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" className={carregando ? 'nvs-lc-gira' : undefined}>
+          <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8" />
+          <path d="M4 3.5V8h4.5" />
+          <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16" />
+          <path d="M20 20.5V16h-4.5" />
+        </svg>
+        <span>{carregando ? 'Consultando' : 'Consultar agora'}</span>
+      </button>
+    </div>
+  )
+
+  if (!dados) {
+    return (
+      <div className="nvs-lc">
+        {barra(direita)}
+        <main className="nvs-lc-estado" aria-busy={carregando}>
+          <div className="nvs-lc-estado__cartao">
+            {carregando ? (
+              <>
+                <span className="nvs-lc-estado__pulso" aria-hidden="true" />
+                <h2>Procurando anúncios sem desconto</h2>
+                <p>Consultando as campanhas e os anúncios ativos na {nome}. Leva alguns segundos.</p>
+              </>
+            ) : (
+              <>
+                <span className="nvs-lc-estado__icone nvs-lc-estado__icone--erro" aria-hidden="true">
+                  <Icone.alerta tamanho={28} />
+                </span>
+                <h2>{nome} indisponível</h2>
+                <p role="alert">{erro}</p>
+                <button type="button" className="nvs-lc-atualizar" onClick={() => carregar(true)}>Tentar de novo</button>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    )
+  }
+
+  const itens = dados.itens
+  const comEstoque = itens.filter(i => (i.estoque ?? 0) > 0)
+  const lista = soEstoque ? comEstoque : itens
+  const entra = reduzir ? {} : {
+    initial: { opacity: 0, y: 14 }, animate: { opacity: 1, y: 0 },
+    transition: { type: 'spring' as const, stiffness: 260, damping: 32 },
+  }
+
+  return (
+    <div className="nvs-lc">
+      {barra(direita)}
+      <main className="nvs-lc-pagina">
+        <motion.section className="nvs-lc-hero" aria-labelledby="nvs-sd-hero" {...entra}>
+          <div>
+            <h2 className="nvs-lc-hero__rotulo" id="nvs-sd-hero">Sem desconto</h2>
+            <p className="nvs-lc-hero__num">
+              {itens.length.toLocaleString('pt-BR')}
+              <span className="nvs-lc-hero__un">{itens.length === 1 ? 'anúncio' : 'anúncios'}</span>
+            </p>
+            <p className="nvs-lc-hero__sub">
+              de <strong>{dados.total_ativos.toLocaleString('pt-BR')} ativos</strong> na {nome}
+            </p>
+            <p className="nvs-lc-hero__conta">
+              Fora de todas as {dados.campanhas} {dados.campanhas === 1 ? 'campanha' : 'campanhas'} de desconto em andamento.
+              Aqui não há campanha oferecida como no ML: o desconto é a loja que cria, no painel da {nome}.
+            </p>
+          </div>
+          <div className="nvs-lc-curvas">
+            <div className="nvs-lc-curvas__botoes nvs-sp-filtros" role="group" aria-label="Filtrar anúncios">
+              {[
+                { on: true, nome: 'Com estoque', n: comEstoque.length, tom: 'A', dica: 'dá para vender já' },
+                { on: false, nome: 'Todos', n: itens.length, tom: 'todas', dica: 'sem desconto' },
+              ].map(f => (
+                <button key={f.nome} type="button" className={`nvs-lc-curva-btn nvs-lc-tom--${f.tom}`}
+                  aria-pressed={soEstoque === f.on} onClick={() => setSoEstoque(f.on)}>
+                  <span className="nvs-lc-curva-btn__nome">{f.nome}</span>
+                  <span className="nvs-lc-curva-btn__n">{f.n.toLocaleString('pt-BR')}</span>
+                  <span className="nvs-lc-curva-btn__un">{f.dica}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </motion.section>
+
+        {erro && <p role="alert" className="nvs-sp-aviso nvs-sp-aviso--topo">{erro}</p>}
+
+        {lista.length === 0 ? (
+          <div className="nvs-lc-vazio">
+            <span className="nvs-lc-estado__icone" aria-hidden="true">{ICONE_ETIQUETA}</span>
+            <h2>{itens.length === 0 ? 'Tudo com desconto' : 'Nada neste filtro'}</h2>
+            <p>{itens.length === 0 ? `Todos os anúncios ativos na ${nome} estão em alguma campanha.` : 'Os anúncios sem desconto estão sem estoque.'}</p>
+          </div>
+        ) : (
+          <div className="nvs-sp-lista">
+            {lista.map(i => (
+              <article key={i.id} className="nvs-sp-item">
+                <div className="nvs-sp-item__topo nvs-sp-item__topo--fixo">
+                  <span className="nvs-sp-foto">
+                    {i.foto && <img src={i.foto} alt="" loading="lazy" />}
+                  </span>
+                  <span className="nvs-sp-item__texto">
+                    <span className="nvs-sp-item__titulo">{i.nome}</span>
+                    <span className="nvs-sp-item__meta">
+                      {i.sku && <BotaoCopiar rotulo="SKU" valor={i.sku} texto={`SKU ${i.sku}`} />}
+                      <BotaoCopiar rotulo="ID" valor={i.id} texto={i.id} />
+                      {i.preco != null && <span className="nvs-sp-chip nvs-sp-chip--forte">{i.variacoes ? 'a partir de ' : ''}{brl(i.preco)}</span>}
+                      {i.preco == null && i.variacoes && <span className="nvs-sp-chip">com variações</span>}
+                      <span>{i.estoque == null ? 'estoque --' : `${i.estoque.toLocaleString('pt-BR')} em estoque`}</span>
+                    </span>
+                  </span>
+                  {i.link && <a className="nvs-sp-link" href={i.link} target="_blank" rel="noreferrer">Abrir na {nome}</a>}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </main>
+    </div>
+  )
+}
+
+function SeletorCanal({ canal, onCanal }: { canal: Canal; onCanal: (c: Canal) => void }) {
+  return (
+    <div className="nvs-sp-canais" role="group" aria-label="Marketplace">
+      {CANAIS.map(c => (
+        <button key={c.id} type="button" aria-pressed={canal === c.id} onClick={() => onCanal(c.id)}>{c.nome}</button>
+      ))}
+    </div>
+  )
+}
+
 const ICONE_ETIQUETA = (
   <svg viewBox="0 0 48 48">
     <path d="M7 24.5V9h15.5L41 27.5 25.5 43z" />
@@ -498,6 +685,7 @@ export function SemPromocaoML({ onVoltar, onTotal }: { onVoltar: () => void; onT
   const [filtro, setFiltro] = useState<Filtro>('com')
   const [aberto, setAberto] = useState<string | null>(null)
   const [verificando, setVerificando] = useState(false)
+  const [canal, setCanal] = useState<Canal>('ml')
   const timer = useRef<number | null>(null)
   const montado = useRef(true)
   const imposto = useMemo(lerImposto, [])
@@ -564,13 +752,7 @@ export function SemPromocaoML({ onVoltar, onTotal }: { onVoltar: () => void; onT
     if (totalItens != null) onTotal?.(totalItens)
   }, [totalItens, onTotal])
 
-  const itens = dados?.itens ?? []
-  const comCampanha = itens.filter(i => i.candidatas.length > 0)
-  const semCampanha = itens.filter(i => i.candidatas.length === 0)
-  const lista = filtro === 'com' ? comCampanha : filtro === 'sem' ? semCampanha : itens
-  const maior = Math.max(1, itens.length)
-
-  const barra = (
+  const montarBarra = (direita: React.ReactNode) => (
     <header className="nvs-lc-barra">
       <button type="button" className="nvs-lc-voltar" onClick={onVoltar} aria-label="Voltar ao NVS">
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -580,9 +762,23 @@ export function SemPromocaoML({ onVoltar, onTotal }: { onVoltar: () => void; onT
       </button>
       <div className="nvs-lc-marca">
         <span className="nvs-lc-marca__icone" aria-hidden="true">{ICONE_ETIQUETA}</span>
-        <h1>Sem Promoção ML</h1>
+        <h1>Sem Promoção</h1>
       </div>
-      {dados && (
+      <SeletorCanal canal={canal} onCanal={setCanal} />
+      {direita}
+    </header>
+  )
+
+  if (canal !== 'ml') return <SemDescontoCanal key={canal} canal={canal} barra={montarBarra} />
+
+  const itens = dados?.itens ?? []
+  const comCampanha = itens.filter(i => i.candidatas.length > 0)
+  const semCampanha = itens.filter(i => i.candidatas.length === 0)
+  const lista = filtro === 'com' ? comCampanha : filtro === 'sem' ? semCampanha : itens
+  const maior = Math.max(1, itens.length)
+
+  const barra = montarBarra(
+    dados && (
         <div className="nvs-lc-barra__fim">
           <span className="nvs-lc-barra__hora">
             {dados.verificado_em ? `Verificado ${ha(dados.verificado_em)}` : 'Ainda não verificado'}
@@ -601,8 +797,7 @@ export function SemPromocaoML({ onVoltar, onTotal }: { onVoltar: () => void; onT
             <span>{verificando ? 'Verificando' : 'Verificar agora'}</span>
           </button>
         </div>
-      )}
-    </header>
+    )
   )
 
   if (carregando || !dados) {
